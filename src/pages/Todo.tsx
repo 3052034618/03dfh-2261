@@ -11,6 +11,7 @@ import {
   Camera,
   Plus,
   AlertCircle,
+  Circle,
 } from 'lucide-react'
 import { useStore } from '@/store/useStore'
 import ActionSheet from '@/components/ActionSheet'
@@ -91,16 +92,29 @@ function TodoCard({
 }) {
   const [expanded, setExpanded] = useState(false)
   const logs = useStore((s) => s.logs.filter((l) => l.materialId === material.id))
+  const certificates = useStore((s) =>
+    s.certificates.filter((c) => c.materialId === material.id && !c.archived),
+  )
   const days = daysBetween(material.expireDate)
   const isToday = Number.isFinite(days) && days <= 0
   const daysLabel = Number.isFinite(days) ? formatDaysLabel(days) : '无效'
   const isRenewing = material.status === 'renewing'
 
+  const uploadedCertTypes = new Set(certificates.map((c) => c.type))
+  const missingCertTypes = CERT_TYPES.filter((t) => !uploadedCertTypes.has(t))
+  const certProgress = uploadedCertTypes.size
+
+  const borderColor = isRenewing
+    ? 'border-l-blue-500'
+    : isToday
+      ? 'border-l-red-500'
+      : 'border-l-orange-400'
+
   return (
     <div
       className={cn(
         'rounded-lg border-l-4 bg-white shadow-sm',
-        isToday ? 'border-l-red-500' : 'border-l-orange-400',
+        borderColor,
       )}
     >
       <div className="p-3">
@@ -144,6 +158,45 @@ function TodoCard({
           <span>{material.department}</span>
           <span>库存 {material.remainingStock}</span>
         </div>
+
+        {isRenewing && (
+          <div className="mt-3 rounded-lg bg-blue-50/50 border border-blue-100 p-2.5">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-medium text-blue-700">
+                已补 {certProgress}/3 类证照
+              </span>
+            </div>
+            <div className="flex items-center gap-2 mb-2">
+              {CERT_TYPES.map((type) => {
+                const uploaded = uploadedCertTypes.has(type)
+                return (
+                  <div
+                    key={type}
+                    className="flex items-center gap-1 text-[10px]"
+                  >
+                    {uploaded ? (
+                      <CheckCircle className="h-3.5 w-3.5 text-green-500 shrink-0" />
+                    ) : (
+                      <Circle className="h-3.5 w-3.5 text-gray-300 shrink-0" />
+                    )}
+                    <span
+                      className={cn(
+                        uploaded ? 'text-gray-600' : 'text-gray-400',
+                      )}
+                    >
+                      {CERT_TYPE_LABELS[type]}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+            <p className="text-[10px] text-blue-600">
+              {missingCertTypes.length === 0
+                ? '证照齐全'
+                : `还缺：${missingCertTypes.map((t) => CERT_TYPE_LABELS[t]).join('、')}`}
+            </p>
+          </div>
+        )}
       </div>
 
       <div className="border-t border-gray-100 px-3 py-2">
@@ -184,11 +237,25 @@ export default function Todo() {
   const [pendingCertType, setPendingCertType] = useState<CertificateType | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const getTodayTodos = useStore((s) => s.getTodayTodos)
+  const materials = useStore((s) => s.materials)
   const handleMaterialAction = useStore((s) => s.handleMaterialAction)
   const renewMaterial = useStore((s) => s.renewMaterial)
 
-  const todos = getTodayTodos()
+  const urgentTodos = materials.filter((m) => {
+    if (m.status !== 'pending') return false
+    const days = daysBetween(m.expireDate)
+    if (!Number.isFinite(days)) return false
+    return days <= 3
+  }).sort((a, b) => daysBetween(a.expireDate) - daysBetween(b.expireDate))
+
+  const renewingMaterials = materials.filter((m) => m.status === 'renewing')
+    .sort((a, b) => {
+      const daysA = daysBetween(a.expireDate)
+      const daysB = daysBetween(b.expireDate)
+      if (!Number.isFinite(daysA)) return 1
+      if (!Number.isFinite(daysB)) return -1
+      return daysA - daysB
+    })
 
   const resetRenewForm = () => {
     setNewExpireDate('')
@@ -281,28 +348,59 @@ export default function Todo() {
       <div className="flex items-center gap-2 px-4 py-4">
         <ClipboardList className="h-5 w-5 text-[#4F46E5]" />
         <h1 className="text-lg font-bold text-gray-900">今日待办</h1>
-        {todos.length > 0 && (
-          <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#4F46E5] px-1.5 text-xs font-semibold text-white">
-            {todos.length}
-          </span>
-        )}
+        <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#4F46E5] px-1.5 text-xs font-semibold text-white">
+          {urgentTodos.length + renewingMaterials.length}
+        </span>
       </div>
 
-      <div className="space-y-3 px-4">
-        {todos.map((material) => (
-          <TodoCard
-            key={material.id}
-            material={material}
-            onAction={(id) => setActionSheetId(id)}
-          />
-        ))}
-
-        {todos.length === 0 && (
-          <div className="flex flex-col items-center justify-center py-20 text-gray-400">
-            <ClipboardList className="mb-3 h-14 w-14" />
-            <p className="text-sm">今日暂无待办事项，一切安全！</p>
+      <div className="space-y-6 px-4">
+        <div>
+          <div className="flex items-center gap-2 mb-3">
+            <AlertCircle className="h-4 w-4 text-red-500" />
+            <h2 className="text-sm font-semibold text-gray-800">今日必须处理</h2>
+            <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-100 px-1.5 text-xs font-semibold text-red-600">
+              {urgentTodos.length}
+            </span>
           </div>
-        )}
+          <div className="space-y-3">
+            {urgentTodos.map((material) => (
+              <TodoCard
+                key={material.id}
+                material={material}
+                onAction={(id) => setActionSheetId(id)}
+              />
+            ))}
+            {urgentTodos.length === 0 && (
+              <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50 py-6 text-center">
+                <p className="text-xs text-gray-400">今日无紧急待办</p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <div className="flex items-center gap-2 mb-3">
+            <RefreshCw className="h-4 w-4 text-blue-500" />
+            <h2 className="text-sm font-semibold text-gray-800">续证进行中</h2>
+            <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-blue-100 px-1.5 text-xs font-semibold text-blue-600">
+              {renewingMaterials.length}
+            </span>
+          </div>
+          <div className="space-y-3">
+            {renewingMaterials.map((material) => (
+              <TodoCard
+                key={material.id}
+                material={material}
+                onAction={(id) => setActionSheetId(id)}
+              />
+            ))}
+            {renewingMaterials.length === 0 && (
+              <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50 py-6 text-center">
+                <p className="text-xs text-gray-400">暂无续证中的材料</p>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       <ActionSheet

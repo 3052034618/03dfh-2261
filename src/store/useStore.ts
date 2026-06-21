@@ -13,7 +13,7 @@ import type {
   CertificateType,
   NotificationMilestone,
 } from '@/types'
-import { MILESTONE_LABELS } from '@/types'
+import { MILESTONE_LABELS, CATEGORY_LABELS, STATUS_LABELS } from '@/types'
 
 function genId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
@@ -107,6 +107,7 @@ function buildMilestoneNotificationsForMaterial(
       triggerDate,
       triggered,
       milestone: m.milestone,
+      deliveredSystem: false,
     })
     // Avoid unused warnings when future / past flags are used later.
     void isFuture
@@ -288,7 +289,7 @@ function createSeedData(): {
   return { materials, certificates: [], logs, notifications }
 }
 
-function pushBrowserNotification(n: { title: string; content: string }) {
+function pushBrowserNotification(n: { id?: string; title: string; content: string }) {
   if (typeof window === 'undefined') return
   if (!('Notification' in window)) return
   if (Notification.permission !== 'granted') return
@@ -298,6 +299,13 @@ function pushBrowserNotification(n: { title: string; content: string }) {
       icon: '/favicon.svg',
       tag: `med-${Date.now()}`,
     })
+    if (n.id) {
+      useStore.setState((s) => ({
+        notifications: s.notifications.map((notif) =>
+          notif.id === n.id ? { ...notif, deliveredSystem: true } : notif,
+        ),
+      }))
+    }
   } catch {
     // ignore
   }
@@ -319,7 +327,7 @@ interface AppState {
     id: string,
     updates: Partial<Material>,
     certChanges: {
-      upserts?: Array<{ type: CertificateType; imageBase64: string }>
+      upserts?: Array<{ type: CertificateType; imageBase64: string; batchNo?: string; expireDate?: string }>
       deleteIds?: string[]
     },
   ) => void
@@ -342,8 +350,9 @@ interface AppState {
 
   addCertificate: (
     mId: string,
-    type: Certificate['type'],
+    type: CertificateType,
     imageBase64: string,
+    meta?: { batchNo?: string; expireDate?: string },
   ) => void
   deleteCertificate: (id: string) => void
 
@@ -351,6 +360,15 @@ interface AppState {
   markAllNotificationsRead: () => void
 
   exportMonthlyReport: () => string
+  exportNotificationsCsv: (filter: {
+    monthKey?: string
+    department?: string
+    status?: string
+    milestone?: NotificationMilestone
+    unreadOnly?: boolean
+    triggeredOnly?: boolean
+    pendingOnly?: boolean
+  }) => string
 
   triggerDueNotifications: (force?: boolean) => AppNotification[]
 
@@ -361,6 +379,7 @@ interface AppState {
   ) => Material[]
   getTodayTodos: () => Material[]
   getStockWarnings: () => Material[]
+  getAllDepartments: () => string[]
 }
 
 export const useStore = create<AppState>()(
@@ -488,15 +507,27 @@ export const useStore = create<AppState>()(
               ]
             }
 
+            const existingCertsForMaterial = s.certificates.filter((c) => c.materialId === id)
+
             const newCerts = [
               ...s.certificates.filter((c) => !deleteIds.includes(c.id)),
-              ...upserts.map((u) => ({
-                id: genId(),
-                materialId: id,
-                type: u.type,
-                imageUrl: u.imageBase64,
-                uploadedAt: now,
-              })),
+              ...upserts.map((u) => {
+                const sameTypeCerts = existingCertsForMaterial.filter((c) => c.type === u.type)
+                const maxVersion = sameTypeCerts.length > 0
+                  ? Math.max(...sameTypeCerts.map((c) => c.version))
+                  : 0
+                return {
+                  id: genId(),
+                  materialId: id,
+                  type: u.type,
+                  imageUrl: u.imageBase64,
+                  uploadedAt: now,
+                  version: maxVersion + 1,
+                  archived: false,
+                  batchNo: u.batchNo ?? newMaterial.batchNo,
+                  expireDate: u.expireDate ?? newMaterial.expireDate,
+                }
+              }),
             ]
 
             const changeLogParts: string[] = []
@@ -566,15 +597,35 @@ export const useStore = create<AppState>()(
               createdAt: now,
             }))
 
+            const existingCertsForMaterial = s.certificates.filter((c) => c.materialId === id)
+
+            const archivedCerts = s.certificates.map((c) => {
+              if (c.materialId !== id) return c
+              if (options.newCertificates.some((nc) => nc.type === c.type)) {
+                return { ...c, archived: true }
+              }
+              return c
+            })
+
             const newCerts = [
-              ...s.certificates,
-              ...options.newCertificates.map((u) => ({
-                id: genId(),
-                materialId: id,
-                type: u.type,
-                imageUrl: u.imageBase64,
-                uploadedAt: now,
-              })),
+              ...archivedCerts,
+              ...options.newCertificates.map((u) => {
+                const sameTypeCerts = existingCertsForMaterial.filter((c) => c.type === u.type)
+                const maxVersion = sameTypeCerts.length > 0
+                  ? Math.max(...sameTypeCerts.map((c) => c.version))
+                  : 0
+                return {
+                  id: genId(),
+                  materialId: id,
+                  type: u.type,
+                  imageUrl: u.imageBase64,
+                  uploadedAt: now,
+                  version: maxVersion + 1,
+                  archived: false,
+                  batchNo: options.newBatchNo,
+                  expireDate: options.newExpireDate,
+                }
+              }),
             ]
 
             return {
@@ -615,7 +666,7 @@ export const useStore = create<AppState>()(
           })
         },
 
-        addCertificate(mId, type, imageBase64) {
+        addCertificate(mId, type, imageBase64, meta) {
           const now = new Date().toISOString()
           const material = get().materials.find((m) => m.id === mId)
           const typeLabel = CERT_TYPE_LABEL[type]
@@ -628,6 +679,10 @@ export const useStore = create<AppState>()(
                 type,
                 imageUrl: imageBase64,
                 uploadedAt: now,
+                version: 1,
+                archived: false,
+                batchNo: meta?.batchNo,
+                expireDate: meta?.expireDate,
               },
             ],
             logs: [
@@ -686,10 +741,11 @@ export const useStore = create<AppState>()(
           if (!force && lastTriggerCheckDate === today) return []
 
           const toTrigger: AppNotification[] = []
+          const canPush = typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted'
           const updated = notifications.map((n) => {
             if (n.triggered) return n
             if (daysBetween(n.triggerDate) <= 0) {
-              const triggered = { ...n, triggered: true }
+              const triggered = { ...n, triggered: true, deliveredSystem: canPush ? true : n.deliveredSystem }
               toTrigger.push(triggered)
               return triggered
             }
@@ -793,6 +849,70 @@ export const useStore = create<AppState>()(
           return header + rows + notifHeader + notifRows + logHeader + logRows
         },
 
+        exportNotificationsCsv(filter) {
+          const { materials, notifications } = get()
+
+          const filtered = notifications.filter((n) => {
+            const m = materials.find((mm) => mm.id === n.materialId)
+
+            if (filter.monthKey) {
+              const triggerMonth = n.triggerDate.slice(0, 7)
+              if (triggerMonth !== filter.monthKey) return false
+            }
+
+            if (filter.department && m) {
+              if (m.department !== filter.department) return false
+            }
+
+            if (filter.status && m) {
+              if (m.status !== filter.status) return false
+            }
+
+            if (filter.milestone) {
+              if (n.milestone !== filter.milestone) return false
+            }
+
+            if (filter.unreadOnly) {
+              if (n.read) return false
+            }
+
+            if (filter.triggeredOnly) {
+              if (!n.triggered) return false
+            }
+
+            if (filter.pendingOnly && m) {
+              if (m.status !== 'pending' && m.status !== 'renewing') return false
+            }
+
+            return true
+          })
+
+          const csvHeader = '触发日期,提醒节点,材料名称,材料分类,科室,到期日,状态,标题,是否已读,是否已触发,创建时间\n'
+
+          const csvRows = filtered
+            .map((n) => {
+              const m = materials.find((mm) => mm.id === n.materialId)
+              return [
+                n.triggerDate,
+                MILESTONE_LABELS[n.milestone] || n.milestone,
+                m?.name || '',
+                m ? CATEGORY_LABELS[m.category] : '',
+                m?.department || '',
+                m?.expireDate || '',
+                m ? STATUS_LABELS[m.status] : '',
+                n.title,
+                n.read ? '是' : '否',
+                n.triggered ? '是' : '否',
+                new Date(n.createdAt).toLocaleString('zh-CN'),
+              ]
+                .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+                .join(',')
+            })
+            .join('\n')
+
+          return csvHeader + csvRows
+        },
+
         getUrgencyStats() {
           const { materials } = get()
           let red = 0,
@@ -850,6 +970,17 @@ export const useStore = create<AppState>()(
           const { materials } = get()
           return materials.filter((m) => isStockWarning(m))
         },
+
+        getAllDepartments() {
+          const { materials } = get()
+          const departments = new Set<string>()
+          materials.forEach((m) => {
+            if (m.department) {
+              departments.add(m.department)
+            }
+          })
+          return Array.from(departments).sort()
+        },
       }
     },
     { name: 'med-material-store-v2' },
@@ -859,8 +990,28 @@ export const useStore = create<AppState>()(
 export async function requestNotificationPermission(): Promise<boolean> {
   if (typeof window === 'undefined') return false
   if (!('Notification' in window)) return false
+
+  function deliverPendingNotifications() {
+    const state = useStore.getState()
+    const pending = state.notifications.filter(
+      (n) => n.triggered && !n.deliveredSystem,
+    )
+    if (pending.length === 0) return
+
+    pending.forEach((n) => {
+      pushBrowserNotification(n)
+    })
+
+    useStore.setState((s) => ({
+      notifications: s.notifications.map((n) =>
+        n.triggered && !n.deliveredSystem ? { ...n, deliveredSystem: true } : n,
+      ),
+    }))
+  }
+
   if (Notification.permission === 'granted') {
     useStore.getState().triggerDueNotifications(true)
+    deliverPendingNotifications()
     return true
   }
   if (Notification.permission === 'denied') return false
@@ -869,6 +1020,7 @@ export async function requestNotificationPermission(): Promise<boolean> {
     if (res === 'granted') {
       setTimeout(() => {
         useStore.getState().triggerDueNotifications(true)
+        deliverPendingNotifications()
       }, 100)
       return true
     }

@@ -31,6 +31,10 @@ export interface Certificate {
   type: CertificateType
   imageUrl: string
   uploadedAt: string
+  batchNo?: string
+  expireDate?: string
+  version: number
+  archived: boolean
 }
 
 export interface OperationLog {
@@ -60,6 +64,7 @@ export interface AppNotification {
   triggerDate: string
   triggered: boolean
   milestone: NotificationMilestone
+  deliveredSystem: boolean
 }
 
 export const CATEGORY_LABELS: Record<MaterialCategory, string> = {

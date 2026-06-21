@@ -1,13 +1,11 @@
 import { useState, useMemo } from 'react'
-import { Bell, Download, CheckCheck, FileText, Clock, Circle, Calendar, CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Bell, Download, CheckCheck, FileText, Clock, Circle, Calendar, CalendarDays, ChevronLeft, ChevronRight, Building, Tag, AlertTriangle, Filter } from 'lucide-react'
 import { useStore } from '@/store/useStore'
-import { ACTION_LABELS, MILESTONE_LABELS } from '@/types'
-import type { AppNotification, OperationLog, NotificationMilestone, Material } from '@/types'
+import { ACTION_LABELS, MILESTONE_LABELS, STATUS_LABELS, CATEGORY_LABELS } from '@/types'
+import type { AppNotification, OperationLog, NotificationMilestone, Material, MaterialStatus } from '@/types'
 import { cn } from '@/lib/utils'
 
 type TabKey = 'notifications' | 'logs' | 'calendar'
-
-type FilterKey = 'all' | 'unread' | 'triggered' | 'pending'
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 
@@ -239,19 +237,43 @@ export default function Messages() {
         />
       )}
 
-      <div className="fixed bottom-16 left-0 right-0 z-10 px-4">
-        <div className="mx-auto max-w-md">
-          <button
-            onClick={handleExport}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#4F46E5] py-3 text-sm font-medium text-white active:opacity-80"
-          >
-            <Download className="h-4 w-4" />
-            导出月度检查表
-          </button>
+      {tab !== 'calendar' && (
+        <div className="fixed bottom-16 left-0 right-0 z-10 px-4">
+          <div className="mx-auto max-w-md">
+            <button
+              onClick={handleExport}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#4F46E5] py-3 text-sm font-medium text-white active:opacity-80"
+            >
+              <Download className="h-4 w-4" />
+              导出月度检查表
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
+}
+
+function isInMonth(dateStr: string, year: number, month: number): boolean {
+  const d = new Date(dateStr)
+  return d.getFullYear() === year && d.getMonth() === month
+}
+
+function getStatusBadgeClass(status: MaterialStatus): string {
+  switch (status) {
+    case 'pending':
+      return 'bg-yellow-50 text-yellow-700 border-yellow-200'
+    case 'renewing':
+      return 'bg-blue-50 text-blue-700 border-blue-200'
+    case 'replaced':
+      return 'bg-green-50 text-green-700 border-green-200'
+    case 'stop_purchase':
+      return 'bg-gray-100 text-gray-600 border-gray-200'
+    case 'scrapped':
+      return 'bg-red-50 text-red-700 border-red-200'
+    default:
+      return 'bg-gray-100 text-gray-600 border-gray-200'
+  }
 }
 
 function CalendarTab({
@@ -273,12 +295,114 @@ function CalendarTab({
   const [viewYear, setViewYear] = useState(today.getFullYear())
   const [viewMonth, setViewMonth] = useState(today.getMonth())
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const [filter, setFilter] = useState<FilterKey>('all')
+
+  const [selectedDepartment, setSelectedDepartment] = useState<string>('all')
+  const [selectedStatus, setSelectedStatus] = useState<string>('all')
+  const [selectedMilestone, setSelectedMilestone] = useState<string>('all')
+  const [quickUnread, setQuickUnread] = useState(false)
+  const [quickTriggered, setQuickTriggered] = useState(false)
+  const [quickPending, setQuickPending] = useState(false)
 
   const calendarDays = useMemo(
     () => getCalendarDays(viewYear, viewMonth),
     [viewYear, viewMonth],
   )
+
+  const allNotifications = useMemo(() => {
+    return [...notificationsByDate.values()].flat()
+  }, [notificationsByDate])
+
+  const monthNotifications = useMemo(() => {
+    return allNotifications.filter((n) => isInMonth(n.triggerDate, viewYear, viewMonth))
+  }, [allNotifications, viewYear, viewMonth])
+
+  const departments = useMemo(() => {
+    const deptSet = new Set<string>()
+    for (const m of materialFullMap.values()) {
+      deptSet.add(m.department)
+    }
+    return Array.from(deptSet).sort()
+  }, [materialFullMap])
+
+  const stats = useMemo(() => {
+    const total = monthNotifications.length
+    let unread = 0
+    let triggered = 0
+    let pending = 0
+    for (const n of monthNotifications) {
+      if (!n.read) unread++
+      if (n.triggered) triggered++
+      const m = materialFullMap.get(n.materialId)
+      if (m && (m.status === 'pending' || m.status === 'renewing')) pending++
+    }
+    return { total, unread, triggered, pending }
+  }, [monthNotifications, materialFullMap])
+
+  const filteredNotifications = useMemo(() => {
+    let list: AppNotification[]
+
+    if (selectedKey) {
+      list = notificationsByDate.get(selectedKey) ?? []
+    } else {
+      list = monthNotifications.slice()
+      list.sort((a, b) => (a.triggerDate < b.triggerDate ? -1 : 1))
+    }
+
+    if (selectedDepartment !== 'all') {
+      list = list.filter((n) => {
+        const m = materialFullMap.get(n.materialId)
+        return m && m.department === selectedDepartment
+      })
+    }
+
+    if (selectedStatus !== 'all') {
+      list = list.filter((n) => {
+        const m = materialFullMap.get(n.materialId)
+        return m && m.status === selectedStatus
+      })
+    }
+
+    if (selectedMilestone !== 'all') {
+      list = list.filter((n) => n.milestone === selectedMilestone)
+    }
+
+    if (quickUnread) {
+      list = list.filter((n) => !n.read)
+    }
+    if (quickTriggered) {
+      list = list.filter((n) => n.triggered)
+    }
+    if (quickPending) {
+      list = list.filter((n) => {
+        const m = materialFullMap.get(n.materialId)
+        return m && (m.status === 'pending' || m.status === 'renewing')
+      })
+    }
+
+    return list
+  }, [
+    selectedKey,
+    monthNotifications,
+    notificationsByDate,
+    selectedDepartment,
+    selectedStatus,
+    selectedMilestone,
+    quickUnread,
+    quickTriggered,
+    quickPending,
+    materialFullMap,
+  ])
+
+  const groupedForList = useMemo(() => {
+    if (selectedKey) return null
+    const groups = new Map<string, AppNotification[]>()
+    for (const n of filteredNotifications) {
+      const arr = groups.get(n.triggerDate) ?? []
+      arr.push(n)
+      groups.set(n.triggerDate, arr)
+    }
+    return groups
+  }, [selectedKey, filteredNotifications])
 
   const prevMonth = () => {
     if (viewMonth === 0) {
@@ -297,46 +421,66 @@ function CalendarTab({
     }
   }
 
-  const filteredNotifications = useMemo(() => {
-    let list: AppNotification[]
-    if (selectedKey) {
-      list = notificationsByDate.get(selectedKey) ?? []
-    } else {
-      list = [...notificationsByDate.values()].flat()
-      list.sort((a, b) => (a.triggerDate < b.triggerDate ? -1 : 1))
-    }
-    if (filter === 'all') return list
-    if (filter === 'unread') return list.filter((n) => !n.read)
-    if (filter === 'triggered') return list.filter((n) => n.triggered)
-    if (filter === 'pending') {
-      return list.filter((n) => {
-        const m = materialFullMap.get(n.materialId)
-        return m && (m.status === 'pending' || m.status === 'renewing')
-      })
-    }
-    return list
-  }, [selectedKey, filter, notificationsByDate, materialFullMap])
+  const handleExport = () => {
+    const headers = [
+      '触发日期',
+      '提醒节点',
+      '材料名称',
+      '材料分类',
+      '科室',
+      '到期日',
+      '材料状态',
+      '标题',
+      '是否已读',
+      '是否已触发',
+      '创建时间',
+    ]
 
-  const groupedForList = useMemo(() => {
-    if (selectedKey) return null
-    const groups = new Map<string, AppNotification[]>()
-    for (const n of filteredNotifications) {
-      const arr = groups.get(n.triggerDate) ?? []
-      arr.push(n)
-      groups.set(n.triggerDate, arr)
-    }
-    return groups
-  }, [selectedKey, filteredNotifications])
+    const rows = filteredNotifications.map((n) => {
+      const m = materialFullMap.get(n.materialId)
+      return [
+        n.triggerDate,
+        MILESTONE_LABELS[n.milestone] || n.milestone,
+        m?.name || '',
+        m ? CATEGORY_LABELS[m.category] || m.category : '',
+        m?.department || '',
+        m?.expireDate || '',
+        m ? STATUS_LABELS[m.status] || m.status : '',
+        n.title,
+        n.read ? '是' : '否',
+        n.triggered ? '是' : '否',
+        new Date(n.createdAt).toLocaleString('zh-CN'),
+      ]
+    })
 
-  const filterChips: Array<{ key: FilterKey; label: string }> = [
+    const escapeCsv = (val: string) => `"${String(val ?? '').replace(/"/g, '""')}"`
+    const csvContent = [
+      headers.map(escapeCsv).join(','),
+      ...rows.map((row) => row.map(escapeCsv).join(',')),
+    ].join('\n')
+
+    const ym = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}`
+    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `证照提醒清单_${ym}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const statusOptions: Array<{ key: string; label: string }> = [
     { key: 'all', label: '全部' },
-    { key: 'unread', label: '未读' },
-    { key: 'triggered', label: '已触发' },
-    { key: 'pending', label: '待处理' },
+    ...Object.entries(STATUS_LABELS).map(([key, label]) => ({ key, label })),
+  ]
+
+  const milestoneOptions: Array<{ key: string; label: string }> = [
+    { key: 'all', label: '全部' },
+    ...Object.entries(MILESTONE_LABELS).map(([key, label]) => ({ key, label })),
   ]
 
   return (
-    <div className="px-4 pt-4">
+    <div className="px-4 pt-4 pb-24">
       <div className="mb-3 flex items-center justify-between">
         <button
           onClick={prevMonth}
@@ -417,26 +561,167 @@ function CalendarTab({
         })}
       </div>
 
-      <div className="mt-4 -mx-4 overflow-x-auto px-4">
-        <div className="flex gap-2 whitespace-nowrap pb-1">
-          {filterChips.map(({ key, label }) => (
-            <button
-              key={key}
-              onClick={() => setFilter(key)}
-              className={cn(
-                'rounded-full px-3 py-1 text-xs font-medium transition-colors',
-                filter === key
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-gray-100 text-gray-600 active:bg-gray-200',
-              )}
-            >
-              {label}
-            </button>
-          ))}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <div className="flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1">
+          <CalendarDays className="h-3.5 w-3.5 text-indigo-600" />
+          <span className="text-[11px] font-medium text-indigo-700">
+            本月 {stats.total} 条
+          </span>
+        </div>
+        <div className="flex items-center gap-1 rounded-full bg-blue-50 px-3 py-1">
+          <Bell className="h-3.5 w-3.5 text-blue-600" />
+          <span className="text-[11px] font-medium text-blue-700">
+            未读 {stats.unread}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 rounded-full bg-orange-50 px-3 py-1">
+          <AlertTriangle className="h-3.5 w-3.5 text-orange-600" />
+          <span className="text-[11px] font-medium text-orange-700">
+            已触发 {stats.triggered}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 rounded-full bg-yellow-50 px-3 py-1">
+          <Clock className="h-3.5 w-3.5 text-yellow-600" />
+          <span className="text-[11px] font-medium text-yellow-700">
+            待处理 {stats.pending}
+          </span>
         </div>
       </div>
 
-      <div className="mt-3">
+      <div className="mt-4 space-y-3">
+        <div>
+          <div className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-gray-500">
+            <Building className="h-3 w-3" />
+            科室筛选
+          </div>
+          <div className="-mx-4 overflow-x-auto px-4">
+            <div className="flex gap-1.5 whitespace-nowrap pb-1">
+              <button
+                onClick={() => setSelectedDepartment('all')}
+                className={cn(
+                  'rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                  selectedDepartment === 'all'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-gray-100 text-gray-600 active:bg-gray-200',
+                )}
+              >
+                全部
+              </button>
+              {departments.map((dept) => (
+                <button
+                  key={dept}
+                  onClick={() => setSelectedDepartment(dept)}
+                  className={cn(
+                    'rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                    selectedDepartment === dept
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-gray-100 text-gray-600 active:bg-gray-200',
+                  )}
+                >
+                  {dept}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-gray-500">
+            <Tag className="h-3 w-3" />
+            材料状态
+          </div>
+          <div className="-mx-4 overflow-x-auto px-4">
+            <div className="flex gap-1.5 whitespace-nowrap pb-1">
+              {statusOptions.map(({ key, label }) => (
+                <button
+                  key={key}
+                  onClick={() => setSelectedStatus(key)}
+                  className={cn(
+                    'rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                    selectedStatus === key
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-gray-100 text-gray-600 active:bg-gray-200',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-gray-500">
+            <CalendarDays className="h-3 w-3" />
+            提醒节点
+          </div>
+          <div className="-mx-4 overflow-x-auto px-4">
+            <div className="flex gap-1.5 whitespace-nowrap pb-1">
+              {milestoneOptions.map(({ key, label }) => (
+                <button
+                  key={key}
+                  onClick={() => setSelectedMilestone(key)}
+                  className={cn(
+                    'rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                    selectedMilestone === key
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-gray-100 text-gray-600 active:bg-gray-200',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-gray-500">
+            <Filter className="h-3 w-3" />
+            快速筛选
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={() => setQuickUnread(!quickUnread)}
+              className={cn(
+                'flex flex-1 items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors',
+                quickUnread
+                  ? 'border-blue-500 bg-blue-50 text-blue-700'
+                  : 'border-gray-200 bg-white text-gray-600',
+              )}
+            >
+              <span className="text-blue-500">●</span>
+              未读
+            </button>
+            <button
+              onClick={() => setQuickTriggered(!quickTriggered)}
+              className={cn(
+                'flex flex-1 items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors',
+                quickTriggered
+                  ? 'border-orange-500 bg-orange-50 text-orange-700'
+                  : 'border-gray-200 bg-white text-gray-600',
+              )}
+            >
+              <span className="text-orange-500">●</span>
+              已触发
+            </button>
+            <button
+              onClick={() => setQuickPending(!quickPending)}
+              className={cn(
+                'flex flex-1 items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors',
+                quickPending
+                  ? 'border-green-500 bg-green-50 text-green-700'
+                  : 'border-gray-200 bg-white text-gray-600',
+              )}
+            >
+              <span className="text-green-500">●</span>
+              待处理
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-4">
         {filteredNotifications.length === 0 && (
           <div className="flex flex-col items-center justify-center py-12 text-gray-400">
             <CalendarDays className="mb-3 h-10 w-10" />
@@ -452,13 +737,16 @@ function CalendarTab({
               <div className="mb-2 flex items-center gap-2 text-xs font-medium text-gray-500">
                 <Calendar className="h-3.5 w-3.5" />
                 {dateKey}
+                <span className="ml-1 rounded-full bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-500">
+                  {arr.length}条
+                </span>
               </div>
               <div className="space-y-2">
                 {arr.map((n) => (
                   <CalendarNotificationItem
                     key={n.id}
                     notification={n}
-                    materialName={materialFullMap.get(n.materialId)?.name}
+                    material={materialFullMap.get(n.materialId)}
                     onRead={onMarkRead}
                   />
                 ))}
@@ -472,12 +760,24 @@ function CalendarTab({
               <CalendarNotificationItem
                 key={n.id}
                 notification={n}
-                materialName={materialFullMap.get(n.materialId)?.name}
+                material={materialFullMap.get(n.materialId)}
                 onRead={onMarkRead}
               />
             ))}
           </div>
         )}
+      </div>
+
+      <div className="fixed bottom-16 left-0 right-0 z-10 px-4">
+        <div className="mx-auto max-w-md">
+          <button
+            onClick={handleExport}
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 py-3 text-sm font-medium text-white active:opacity-80"
+          >
+            <Download className="h-4 w-4" />
+            导出当月筛选清单
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -485,14 +785,22 @@ function CalendarTab({
 
 function CalendarNotificationItem({
   notification,
-  materialName,
+  material,
   onRead,
 }: {
   notification: AppNotification
-  materialName?: string
+  material?: Material
   onRead: (id: string) => void
 }) {
   const milestoneLabel = MILESTONE_LABELS[notification.milestone] ?? '提醒'
+  const statusLabel = material ? STATUS_LABELS[material.status] ?? material.status : ''
+  const milestoneClass =
+    notification.milestone === 'day_0'
+      ? 'bg-red-50 text-red-600'
+      : notification.milestone === 'day_3'
+        ? 'bg-orange-50 text-orange-600'
+        : 'bg-slate-50 text-slate-600'
+
   return (
     <button
       onClick={() => !notification.read && onRead(notification.id)}
@@ -507,34 +815,35 @@ function CalendarNotificationItem({
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className={cn('text-sm font-medium', notification.read ? 'text-gray-500' : 'text-gray-900')}>
-            {materialName ?? '未知材料'}
+            {material?.name ?? '未知材料'}
           </span>
-          <span
-            className={cn(
-              'inline-flex items-center rounded px-1.5 py-0.5 text-[10px]',
-              notification.milestone === 'day_0'
-                ? 'bg-red-50 text-red-600'
-                : notification.milestone === 'day_3'
-                  ? 'bg-orange-50 text-orange-600'
-                  : 'bg-slate-50 text-slate-600',
-            )}
-          >
+          <span className={cn('inline-flex items-center rounded px-1.5 py-0.5 text-[10px]', milestoneClass)}>
             {milestoneLabel}
           </span>
         </div>
         <p className={cn('mt-0.5 text-xs leading-relaxed', notification.read ? 'text-gray-400' : 'text-gray-600')}>
           {notification.title}
         </p>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-gray-400">
-          <span className="inline-flex items-center gap-1">
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          {material && (
+            <span
+              className={cn(
+                'inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium',
+                getStatusBadgeClass(material.status),
+              )}
+            >
+              {statusLabel}
+            </span>
+          )}
+          <span className="inline-flex items-center text-[11px] text-gray-400">
             {notification.triggered ? (
               <span className="text-orange-500">● 已触发</span>
             ) : (
               <span className="text-gray-400">○ 待触发</span>
             )}
           </span>
-          {!notification.read && <span className="text-blue-500">未读</span>}
-          {notification.read && <span className="text-gray-400">已读</span>}
+          {!notification.read && <span className="text-[11px] text-blue-500">未读</span>}
+          {notification.read && <span className="text-[11px] text-gray-400">已读</span>}
         </div>
       </div>
       {!notification.read && (
