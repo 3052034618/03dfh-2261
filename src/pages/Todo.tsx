@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import {
   ClipboardList,
   RefreshCw,
@@ -8,12 +8,15 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Camera,
+  Plus,
+  AlertCircle,
 } from 'lucide-react'
 import { useStore } from '@/store/useStore'
 import ActionSheet from '@/components/ActionSheet'
-import { ACTION_LABELS } from '@/types'
-import type { Material, OperationLog, OperationAction } from '@/types'
-import { daysBetween, cn, formatDaysLabel } from '@/lib/utils'
+import { ACTION_LABELS, CERT_TYPE_LABELS, STATUS_LABELS } from '@/types'
+import type { Material, OperationLog, OperationAction, CertificateType } from '@/types'
+import { daysBetween, cn, formatDaysLabel, fileToBase64 } from '@/lib/utils'
 
 interface ActionOption {
   label: string
@@ -29,6 +32,8 @@ const ACTION_OPTIONS: ActionOption[] = [
   { label: '停止采购', icon: Ban, color: 'text-orange-500', action: 'stop', detail: '停止采购' },
   { label: '报废', icon: Trash2, color: 'text-red-500', action: 'scrap', detail: '材料报废' },
 ]
+
+const CERT_TYPES: CertificateType[] = ['registration', 'authorization', 'inspection']
 
 function OperationTimeline({ logs }: { logs: OperationLog[] }) {
   if (logs.length === 0) {
@@ -89,6 +94,7 @@ function TodoCard({
   const days = daysBetween(material.expireDate)
   const isToday = Number.isFinite(days) && days <= 0
   const daysLabel = Number.isFinite(days) ? formatDaysLabel(days) : '无效'
+  const isRenewing = material.status === 'renewing'
 
   return (
     <div
@@ -100,9 +106,16 @@ function TodoCard({
       <div className="p-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-semibold text-gray-900 truncate">
-              {material.name}
-            </h3>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-gray-900 truncate">
+                {material.name}
+              </h3>
+              {isRenewing && (
+                <span className="shrink-0 inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-600 border border-blue-100">
+                  {STATUS_LABELS.renewing}
+                </span>
+              )}
+            </div>
             <p className="mt-0.5 text-xs text-gray-500 truncate">
               {material.registrationNo}
             </p>
@@ -157,10 +170,111 @@ function TodoCard({
 
 export default function Todo() {
   const [actionSheetId, setActionSheetId] = useState<string | null>(null)
+  const [renewSheetOpen, setRenewSheetOpen] = useState(false)
+  const [renewMaterialId, setRenewMaterialId] = useState<string | null>(null)
+
+  const [newExpireDate, setNewExpireDate] = useState('')
+  const [newBatchNo, setNewBatchNo] = useState('')
+  const [newRegistrationNo, setNewRegistrationNo] = useState('')
+  const [newAuthLetterNo, setNewAuthLetterNo] = useState('')
+  const [newInspectionReportNo, setNewInspectionReportNo] = useState('')
+
+  const [renewImages, setRenewImages] = useState<Array<{ type: CertificateType; base64: string }>>([])
+  const [renewErrors, setRenewErrors] = useState<{ newExpireDate?: string }>({})
+  const [pendingCertType, setPendingCertType] = useState<CertificateType | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
   const getTodayTodos = useStore((s) => s.getTodayTodos)
   const handleMaterialAction = useStore((s) => s.handleMaterialAction)
+  const renewMaterial = useStore((s) => s.renewMaterial)
 
   const todos = getTodayTodos()
+
+  const resetRenewForm = () => {
+    setNewExpireDate('')
+    setNewBatchNo('')
+    setNewRegistrationNo('')
+    setNewAuthLetterNo('')
+    setNewInspectionReportNo('')
+    setRenewImages([])
+    setRenewErrors({})
+    setPendingCertType(null)
+  }
+
+  const handleActionSelect = (opt: ActionOption) => {
+    if (!actionSheetId) return
+
+    if (opt.action === 'renew') {
+      setActionSheetId(null)
+      setRenewMaterialId(actionSheetId)
+      resetRenewForm()
+      setRenewSheetOpen(true)
+    } else {
+      handleMaterialAction(actionSheetId, opt.action, opt.detail)
+      setActionSheetId(null)
+    }
+  }
+
+  const handleCertUploadClick = (type: CertificateType) => {
+    setPendingCertType(type)
+    setTimeout(() => fileInputRef.current?.click(), 0)
+  }
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file || !pendingCertType) return
+
+    try {
+      const base64 = await fileToBase64(file)
+      setRenewImages((prev) => {
+        const filtered = prev.filter((img) => img.type !== pendingCertType)
+        return [...filtered, { type: pendingCertType, base64 }]
+      })
+    } catch {
+      // ignore
+    }
+
+    setPendingCertType(null)
+    e.target.value = ''
+  }
+
+  const getRenewImageByType = (type: CertificateType) =>
+    renewImages.find((img) => img.type === type)
+
+  const handleConfirmRenew = () => {
+    const errors: { newExpireDate?: string } = {}
+    if (!newExpireDate.trim()) {
+      errors.newExpireDate = '请选择新到期日'
+    }
+    setRenewErrors(errors)
+
+    if (Object.keys(errors).length > 0) return
+    if (!renewMaterialId) return
+
+    const newCertificates = renewImages.map((img) => ({
+      type: img.type,
+      imageBase64: img.base64,
+    }))
+
+    renewMaterial(renewMaterialId, {
+      newExpireDate,
+      newCertificates,
+      newBatchNo: newBatchNo.trim() || undefined,
+      newRegistrationNo: newRegistrationNo.trim() || undefined,
+      newAuthLetterNo: newAuthLetterNo.trim() || undefined,
+      newInspectionReportNo: newInspectionReportNo.trim() || undefined,
+    })
+
+    setRenewSheetOpen(false)
+    setRenewMaterialId(null)
+    resetRenewForm()
+  }
+
+  const handleCancelRenew = () => {
+    setRenewSheetOpen(false)
+    setRenewMaterialId(null)
+    resetRenewForm()
+  }
 
   return (
     <div className="mx-auto max-w-md pb-20">
@@ -202,12 +316,7 @@ export default function Todo() {
             return (
               <button
                 key={opt.action}
-                onClick={() => {
-                  if (actionSheetId) {
-                    handleMaterialAction(actionSheetId, opt.action, opt.detail)
-                    setActionSheetId(null)
-                  }
-                }}
+                onClick={() => handleActionSelect(opt)}
                 className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-gray-50 active:bg-gray-100"
               >
                 <Icon className={cn('h-5 w-5', opt.color)} />
@@ -219,6 +328,161 @@ export default function Todo() {
           })}
         </div>
       </ActionSheet>
+
+      <ActionSheet
+        title="续证资料录入"
+        isOpen={renewSheetOpen}
+        onClose={handleCancelRenew}
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-gray-700">
+              新到期日 <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="date"
+              value={newExpireDate}
+              onChange={(e) => {
+                setNewExpireDate(e.target.value)
+                if (renewErrors.newExpireDate) {
+                  setRenewErrors((prev) => ({ ...prev, newExpireDate: undefined }))
+                }
+              }}
+              className={cn(
+                'w-full rounded-lg border px-3 py-2.5 text-sm outline-none transition-colors',
+                renewErrors.newExpireDate
+                  ? 'border-red-300 focus:border-red-500 focus:ring-1 focus:ring-red-200'
+                  : 'border-gray-200 focus:border-[#4F46E5] focus:ring-1 focus:ring-indigo-200',
+              )}
+            />
+            {renewErrors.newExpireDate && (
+              <p className="mt-1 flex items-center gap-1 text-xs text-red-500">
+                <AlertCircle className="h-3 w-3" />
+                {renewErrors.newExpireDate}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-gray-700">
+              新批号
+            </label>
+            <input
+              type="text"
+              value={newBatchNo}
+              onChange={(e) => setNewBatchNo(e.target.value)}
+              placeholder="请输入新批号"
+              className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm outline-none transition-colors focus:border-[#4F46E5] focus:ring-1 focus:ring-indigo-200"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-gray-700">
+              新注册证号
+            </label>
+            <input
+              type="text"
+              value={newRegistrationNo}
+              onChange={(e) => setNewRegistrationNo(e.target.value)}
+              placeholder="请输入新注册证号"
+              className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm outline-none transition-colors focus:border-[#4F46E5] focus:ring-1 focus:ring-indigo-200"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-gray-700">
+              新授权书编号
+            </label>
+            <input
+              type="text"
+              value={newAuthLetterNo}
+              onChange={(e) => setNewAuthLetterNo(e.target.value)}
+              placeholder="请输入新授权书编号"
+              className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm outline-none transition-colors focus:border-[#4F46E5] focus:ring-1 focus:ring-indigo-200"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-gray-700">
+              新检测报告编号
+            </label>
+            <input
+              type="text"
+              value={newInspectionReportNo}
+              onChange={(e) => setNewInspectionReportNo(e.target.value)}
+              placeholder="请输入新检测报告编号"
+              className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm outline-none transition-colors focus:border-[#4F46E5] focus:ring-1 focus:ring-indigo-200"
+            />
+          </div>
+
+          <div>
+            <label className="mb-2 block text-xs font-medium text-gray-700">
+              三类证照图片
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {CERT_TYPES.map((type) => {
+                const img = getRenewImageByType(type)
+                if (img) {
+                  return (
+                    <button
+                      key={type}
+                      onClick={() => handleCertUploadClick(type)}
+                      className="relative aspect-[3/4] overflow-hidden rounded-lg"
+                    >
+                      <img
+                        src={img.base64}
+                        alt={CERT_TYPE_LABELS[type]}
+                        className="h-full w-full object-cover"
+                      />
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent px-1.5 pb-1 pt-5">
+                        <span className="text-[10px] font-medium text-white">
+                          {CERT_TYPE_LABELS[type]}
+                        </span>
+                      </div>
+                    </button>
+                  )
+                }
+                return (
+                  <button
+                    key={type}
+                    onClick={() => handleCertUploadClick(type)}
+                    className="relative aspect-[3/4] flex flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-gray-300 bg-white transition-colors active:bg-gray-50"
+                  >
+                    <Camera className="h-5 w-5 text-gray-400" />
+                    <span className="text-[10px] text-gray-500">
+                      {CERT_TYPE_LABELS[type]}
+                    </span>
+                    <Plus className="absolute right-1 top-1 h-3 w-3 text-gray-400" />
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="flex gap-3 pt-2">
+            <button
+              onClick={handleCancelRenew}
+              className="flex-1 rounded-lg bg-gray-100 px-4 py-2.5 text-sm font-medium text-gray-700 active:bg-gray-200"
+            >
+              取消
+            </button>
+            <button
+              onClick={handleConfirmRenew}
+              className="flex-1 rounded-lg bg-[#4F46E5] px-4 py-2.5 text-sm font-medium text-white active:bg-[#4338CA]"
+            >
+              确认完成续证
+            </button>
+          </div>
+        </div>
+      </ActionSheet>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleFileChange}
+      />
     </div>
   )
 }

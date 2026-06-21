@@ -5,6 +5,7 @@ import Scan from '@/pages/Scan'
 import Album from '@/pages/Album'
 import Todo from '@/pages/Todo'
 import Messages from '@/pages/Messages'
+import MaterialDetail from '@/pages/MaterialDetail'
 import BottomNav from '@/components/BottomNav'
 import { useStore, requestNotificationPermission } from '@/store/useStore'
 
@@ -37,6 +38,7 @@ export default function App() {
             <Route path="/album" element={<Album />} />
             <Route path="/todo" element={<Todo />} />
             <Route path="/messages" element={<Messages />} />
+            <Route path="/material/:id" element={<MaterialDetail />} />
           </Routes>
         </div>
         <BottomNav />

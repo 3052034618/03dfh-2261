@@ -1,11 +1,15 @@
 import { useState, useMemo } from 'react'
-import { Bell, Download, CheckCheck, FileText, Clock, Circle, Calendar } from 'lucide-react'
+import { Bell, Download, CheckCheck, FileText, Clock, Circle, Calendar, CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useStore } from '@/store/useStore'
 import { ACTION_LABELS, MILESTONE_LABELS } from '@/types'
-import type { AppNotification, OperationLog } from '@/types'
+import type { AppNotification, OperationLog, NotificationMilestone, Material } from '@/types'
 import { cn } from '@/lib/utils'
 
-type TabKey = 'notifications' | 'logs'
+type TabKey = 'notifications' | 'logs' | 'calendar'
+
+type FilterKey = 'all' | 'unread' | 'triggered' | 'pending'
+
+const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 
 function relativeTime(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime()
@@ -31,6 +35,35 @@ function groupLogsByDate(logs: OperationLog[]): Record<string, OperationLog[]> {
   return groups
 }
 
+function formatDateKey(d: Date): string {
+  return d.toISOString().split('T')[0]
+}
+
+function getCalendarDays(year: number, month: number): Array<{ date: Date; inMonth: boolean }> {
+  const firstDay = new Date(year, month, 1)
+  const startDow = firstDay.getDay()
+  const gridStart = new Date(firstDay)
+  gridStart.setDate(1 - startDow)
+  const days: Array<{ date: Date; inMonth: boolean }> = []
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(gridStart)
+    d.setDate(gridStart.getDate() + i)
+    days.push({ date: d, inMonth: d.getMonth() === month })
+  }
+  return days
+}
+
+function milestoneDotColor(milestone: NotificationMilestone): string {
+  switch (milestone) {
+    case 'day_0':
+      return 'bg-red-500'
+    case 'day_3':
+      return 'bg-orange-500'
+    default:
+      return 'bg-slate-500'
+  }
+}
+
 export default function Messages() {
   const [tab, setTab] = useState<TabKey>('notifications')
 
@@ -46,10 +79,25 @@ export default function Messages() {
     [notifications],
   )
 
-  const materialMap = useMemo(
+  const materialNameMap = useMemo(
     () => new Map(materials.map((m) => [m.id, m.name])),
     [materials],
   )
+
+  const materialFullMap = useMemo(
+    () => new Map(materials.map((m) => [m.id, m])),
+    [materials],
+  )
+
+  const notificationsByDate = useMemo(() => {
+    const map = new Map<string, AppNotification[]>()
+    for (const n of notifications) {
+      const arr = map.get(n.triggerDate) ?? []
+      arr.push(n)
+      map.set(n.triggerDate, arr)
+    }
+    return map
+  }, [notifications])
 
   const sortedNotifications = useMemo(() => {
     return [...notifications].sort((a, b) => {
@@ -82,7 +130,8 @@ export default function Messages() {
           {([
             { key: 'notifications' as TabKey, label: '通知', badge: unreadCount },
             { key: 'logs' as TabKey, label: '日志', badge: 0 },
-          ]).map(({ key, label, badge }) => (
+            { key: 'calendar' as TabKey, label: '日历', badge: 0, icon: CalendarDays },
+          ]).map(({ key, label, badge, icon: Icon }) => (
             <button
               key={key}
               onClick={() => setTab(key)}
@@ -92,6 +141,7 @@ export default function Messages() {
               )}
             >
               <span className="inline-flex items-center gap-1">
+                {Icon && <Icon className="h-4 w-4" />}
                 {label}
                 {badge > 0 && (
                   <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
@@ -122,7 +172,7 @@ export default function Messages() {
             <NotificationItem
               key={n.id}
               notification={n}
-              materialName={materialMap.get(n.materialId)}
+              materialName={materialNameMap.get(n.materialId)}
               onRead={markNotificationRead}
             />
           ))}
@@ -146,7 +196,7 @@ export default function Messages() {
               <div className="relative ml-2 border-l-2 border-gray-200 pl-5">
                 {entries.map((log, i) => {
                   const actionLabel = ACTION_LABELS[log.action]
-                  const materialName = materialMap.get(log.materialId) ?? '未知材料'
+                  const materialName = materialNameMap.get(log.materialId) ?? '未知材料'
                   const time = new Date(log.operatedAt).toLocaleTimeString('zh-CN', {
                     hour: '2-digit',
                     minute: '2-digit',
@@ -181,6 +231,14 @@ export default function Messages() {
         </div>
       )}
 
+      {tab === 'calendar' && (
+        <CalendarTab
+          notificationsByDate={notificationsByDate}
+          materialFullMap={materialFullMap}
+          onMarkRead={markNotificationRead}
+        />
+      )}
+
       <div className="fixed bottom-16 left-0 right-0 z-10 px-4">
         <div className="mx-auto max-w-md">
           <button
@@ -193,6 +251,296 @@ export default function Messages() {
         </div>
       </div>
     </div>
+  )
+}
+
+function CalendarTab({
+  notificationsByDate,
+  materialFullMap,
+  onMarkRead,
+}: {
+  notificationsByDate: Map<string, AppNotification[]>
+  materialFullMap: Map<string, Material>
+  onMarkRead: (id: string) => void
+}) {
+  const today = useMemo(() => {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    return d
+  }, [])
+  const todayKey = formatDateKey(today)
+
+  const [viewYear, setViewYear] = useState(today.getFullYear())
+  const [viewMonth, setViewMonth] = useState(today.getMonth())
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [filter, setFilter] = useState<FilterKey>('all')
+
+  const calendarDays = useMemo(
+    () => getCalendarDays(viewYear, viewMonth),
+    [viewYear, viewMonth],
+  )
+
+  const prevMonth = () => {
+    if (viewMonth === 0) {
+      setViewYear(viewYear - 1)
+      setViewMonth(11)
+    } else {
+      setViewMonth(viewMonth - 1)
+    }
+  }
+  const nextMonth = () => {
+    if (viewMonth === 11) {
+      setViewYear(viewYear + 1)
+      setViewMonth(0)
+    } else {
+      setViewMonth(viewMonth + 1)
+    }
+  }
+
+  const filteredNotifications = useMemo(() => {
+    let list: AppNotification[]
+    if (selectedKey) {
+      list = notificationsByDate.get(selectedKey) ?? []
+    } else {
+      list = [...notificationsByDate.values()].flat()
+      list.sort((a, b) => (a.triggerDate < b.triggerDate ? -1 : 1))
+    }
+    if (filter === 'all') return list
+    if (filter === 'unread') return list.filter((n) => !n.read)
+    if (filter === 'triggered') return list.filter((n) => n.triggered)
+    if (filter === 'pending') {
+      return list.filter((n) => {
+        const m = materialFullMap.get(n.materialId)
+        return m && (m.status === 'pending' || m.status === 'renewing')
+      })
+    }
+    return list
+  }, [selectedKey, filter, notificationsByDate, materialFullMap])
+
+  const groupedForList = useMemo(() => {
+    if (selectedKey) return null
+    const groups = new Map<string, AppNotification[]>()
+    for (const n of filteredNotifications) {
+      const arr = groups.get(n.triggerDate) ?? []
+      arr.push(n)
+      groups.set(n.triggerDate, arr)
+    }
+    return groups
+  }, [selectedKey, filteredNotifications])
+
+  const filterChips: Array<{ key: FilterKey; label: string }> = [
+    { key: 'all', label: '全部' },
+    { key: 'unread', label: '未读' },
+    { key: 'triggered', label: '已触发' },
+    { key: 'pending', label: '待处理' },
+  ]
+
+  return (
+    <div className="px-4 pt-4">
+      <div className="mb-3 flex items-center justify-between">
+        <button
+          onClick={prevMonth}
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 active:bg-gray-100"
+        >
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+        <div className="text-sm font-semibold text-gray-800">
+          {viewYear}年{viewMonth + 1}月
+        </div>
+        <button
+          onClick={nextMonth}
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 active:bg-gray-100"
+        >
+          <ChevronRight className="h-5 w-5" />
+        </button>
+      </div>
+
+      <div className="mb-1 grid grid-cols-7 gap-1">
+        {WEEKDAYS.map((w) => (
+          <div key={w} className="py-1 text-center text-[11px] font-medium text-gray-400">
+            {w}
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-7 gap-1">
+        {calendarDays.map(({ date, inMonth }, idx) => {
+          const key = formatDateKey(date)
+          const dayNotifs = notificationsByDate.get(key) ?? []
+          const isToday = key === todayKey
+          const isSelected = key === selectedKey
+          const hasMilestones: Record<NotificationMilestone, boolean> = {
+            day_0: false,
+            day_3: false,
+            day_14: false,
+          }
+          for (const n of dayNotifs) hasMilestones[n.milestone] = true
+
+          return (
+            <button
+              key={idx}
+              onClick={() => setSelectedKey(isSelected ? null : key)}
+              className={cn(
+                'relative flex aspect-square min-h-[36px] flex-col items-center justify-center rounded-lg text-sm transition-colors',
+                !inMonth && 'text-gray-300',
+                inMonth && !isSelected && !isToday && 'text-gray-700 active:bg-indigo-50',
+                isSelected && 'bg-indigo-600 text-white',
+                isToday && !isSelected && 'ring-2 ring-indigo-500',
+              )}
+            >
+              <span className={cn('font-medium', isSelected ? 'text-white' : inMonth ? 'text-gray-800' : 'text-gray-300')}>
+                {date.getDate()}
+              </span>
+              {dayNotifs.length > 0 && (
+                <div className="mt-0.5 flex items-end gap-0.5">
+                  {hasMilestones.day_0 && (
+                    <span className={cn('h-1.5 w-1.5 rounded-full', isSelected ? 'bg-white' : milestoneDotColor('day_0'))} />
+                  )}
+                  {!hasMilestones.day_0 && hasMilestones.day_3 && (
+                    <span className={cn('h-1.5 w-1.5 rounded-full', isSelected ? 'bg-white' : milestoneDotColor('day_3'))} />
+                  )}
+                  {!hasMilestones.day_0 && !hasMilestones.day_3 && hasMilestones.day_14 && (
+                    <span className={cn('h-1.5 w-1.5 rounded-full', isSelected ? 'bg-white' : milestoneDotColor('day_14'))} />
+                  )}
+                  {dayNotifs.length > 1 && (
+                    <span className={cn(
+                      'ml-0.5 inline-flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-1 text-[9px] font-bold',
+                      isSelected ? 'bg-white text-indigo-600' : 'bg-indigo-100 text-indigo-700',
+                    )}>
+                      {dayNotifs.length}
+                    </span>
+                  )}
+                </div>
+              )}
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="mt-4 -mx-4 overflow-x-auto px-4">
+        <div className="flex gap-2 whitespace-nowrap pb-1">
+          {filterChips.map(({ key, label }) => (
+            <button
+              key={key}
+              onClick={() => setFilter(key)}
+              className={cn(
+                'rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                filter === key
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-gray-100 text-gray-600 active:bg-gray-200',
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-3">
+        {filteredNotifications.length === 0 && (
+          <div className="flex flex-col items-center justify-center py-12 text-gray-400">
+            <CalendarDays className="mb-3 h-10 w-10" />
+            <p className="text-sm">
+              {selectedKey ? '当天无符合条件的通知' : '暂无符合条件的通知'}
+            </p>
+          </div>
+        )}
+
+        {groupedForList &&
+          [...groupedForList.entries()].map(([dateKey, arr]) => (
+            <div key={dateKey} className="mb-4">
+              <div className="mb-2 flex items-center gap-2 text-xs font-medium text-gray-500">
+                <Calendar className="h-3.5 w-3.5" />
+                {dateKey}
+              </div>
+              <div className="space-y-2">
+                {arr.map((n) => (
+                  <CalendarNotificationItem
+                    key={n.id}
+                    notification={n}
+                    materialName={materialFullMap.get(n.materialId)?.name}
+                    onRead={onMarkRead}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+
+        {selectedKey && !groupedForList && (
+          <div className="space-y-2">
+            {filteredNotifications.map((n) => (
+              <CalendarNotificationItem
+                key={n.id}
+                notification={n}
+                materialName={materialFullMap.get(n.materialId)?.name}
+                onRead={onMarkRead}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function CalendarNotificationItem({
+  notification,
+  materialName,
+  onRead,
+}: {
+  notification: AppNotification
+  materialName?: string
+  onRead: (id: string) => void
+}) {
+  const milestoneLabel = MILESTONE_LABELS[notification.milestone] ?? '提醒'
+  return (
+    <button
+      onClick={() => !notification.read && onRead(notification.id)}
+      className="flex w-full items-start gap-3 rounded-lg border border-gray-100 bg-white p-3 text-left shadow-sm active:bg-gray-50"
+    >
+      <Bell
+        className={cn(
+          'mt-0.5 h-5 w-5 shrink-0',
+          notification.read ? 'text-gray-300' : notification.triggered ? 'text-orange-400' : 'text-gray-400',
+        )}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={cn('text-sm font-medium', notification.read ? 'text-gray-500' : 'text-gray-900')}>
+            {materialName ?? '未知材料'}
+          </span>
+          <span
+            className={cn(
+              'inline-flex items-center rounded px-1.5 py-0.5 text-[10px]',
+              notification.milestone === 'day_0'
+                ? 'bg-red-50 text-red-600'
+                : notification.milestone === 'day_3'
+                  ? 'bg-orange-50 text-orange-600'
+                  : 'bg-slate-50 text-slate-600',
+            )}
+          >
+            {milestoneLabel}
+          </span>
+        </div>
+        <p className={cn('mt-0.5 text-xs leading-relaxed', notification.read ? 'text-gray-400' : 'text-gray-600')}>
+          {notification.title}
+        </p>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-gray-400">
+          <span className="inline-flex items-center gap-1">
+            {notification.triggered ? (
+              <span className="text-orange-500">● 已触发</span>
+            ) : (
+              <span className="text-gray-400">○ 待触发</span>
+            )}
+          </span>
+          {!notification.read && <span className="text-blue-500">未读</span>}
+          {notification.read && <span className="text-gray-400">已读</span>}
+        </div>
+      </div>
+      {!notification.read && (
+        <Circle className="mt-1 h-2 w-2 shrink-0 fill-blue-500 text-blue-500" />
+      )}
+    </button>
   )
 }
 

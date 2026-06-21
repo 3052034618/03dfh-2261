@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Inbox } from 'lucide-react'
 import { useStore } from '@/store/useStore'
 import MaterialCard from '@/components/MaterialCard'
@@ -22,6 +23,7 @@ const CATEGORY_TABS: { value: CategoryFilter; label: string }[] = [
 ]
 
 export default function Home() {
+  const navigate = useNavigate()
   const [urgencyFilter, setUrgencyFilter] = useState<UrgencyLevel | null>(null)
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all')
 
@@ -84,7 +86,7 @@ export default function Home() {
           <MaterialCard
             key={material.id}
             material={material}
-            onClick={() => {}}
+            onClick={(m) => navigate(`/material/${m.id}`)}
           />
         ))}
 

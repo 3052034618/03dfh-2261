@@ -315,10 +315,29 @@ interface AppState {
     m: Omit<Material, 'id' | 'createdAt' | 'updatedAt'>,
   ) => string
   updateMaterial: (id: string, updates: Partial<Material>) => void
+  updateMaterialFull: (
+    id: string,
+    updates: Partial<Material>,
+    certChanges: {
+      upserts?: Array<{ type: CertificateType; imageBase64: string }>
+      deleteIds?: string[]
+    },
+  ) => void
   handleMaterialAction: (
     id: string,
     action: OperationAction,
     detail?: string,
+  ) => void
+  renewMaterial: (
+    id: string,
+    options: {
+      newExpireDate: string
+      newCertificates: Array<{ type: CertificateType; imageBase64: string }>
+      newBatchNo?: string
+      newRegistrationNo?: string
+      newAuthLetterNo?: string
+      newInspectionReportNo?: string
+    },
   ) => void
 
   addCertificate: (
@@ -333,7 +352,7 @@ interface AppState {
 
   exportMonthlyReport: () => string
 
-  triggerDueNotifications: () => AppNotification[]
+  triggerDueNotifications: (force?: boolean) => AppNotification[]
 
   getUrgencyStats: () => { red: number; yellow: number; green: number }
   getFilteredMaterials: (
@@ -444,6 +463,158 @@ export const useStore = create<AppState>()(
           }))
         },
 
+        updateMaterialFull(id, updates, certChanges) {
+          const now = new Date().toISOString()
+          const prev = get().materials.find((m) => m.id === id)
+          if (!prev) return
+          const upserts = certChanges.upserts ?? []
+          const deleteIds = certChanges.deleteIds ?? []
+
+          set((s) => {
+            const expireDateChanged = updates.expireDate && updates.expireDate !== prev.expireDate
+            const newMaterial = { ...prev, ...updates, updatedAt: now }
+            let newNotifications = s.notifications
+
+            if (expireDateChanged) {
+              const rebuilt = buildMilestoneNotificationsForMaterial(newMaterial).map((n) => ({
+                ...n,
+                materialId: id,
+                id: genId(),
+                createdAt: now,
+              }))
+              newNotifications = [
+                ...rebuilt,
+                ...s.notifications.filter((n) => n.materialId !== id),
+              ]
+            }
+
+            const newCerts = [
+              ...s.certificates.filter((c) => !deleteIds.includes(c.id)),
+              ...upserts.map((u) => ({
+                id: genId(),
+                materialId: id,
+                type: u.type,
+                imageUrl: u.imageBase64,
+                uploadedAt: now,
+              })),
+            ]
+
+            const changeLogParts: string[] = []
+            if (updates.expireDate) changeLogParts.push(`到期日 ${prev.expireDate}→${updates.expireDate}`)
+            if (updates.remainingStock != null && updates.remainingStock !== prev.remainingStock)
+              changeLogParts.push(`库存 ${prev.remainingStock}→${updates.remainingStock}`)
+            if (updates.batchNo != null && updates.batchNo !== prev.batchNo)
+              changeLogParts.push(`批号 ${prev.batchNo}→${updates.batchNo}`)
+            if (updates.department != null && updates.department !== prev.department)
+              changeLogParts.push(`科室 ${prev.department}→${updates.department}`)
+            if (upserts.length > 0)
+              changeLogParts.push(`上传${upserts.length}份证照`)
+            if (deleteIds.length > 0)
+              changeLogParts.push(`删除${deleteIds.length}份证照`)
+
+            const detail = changeLogParts.length
+              ? `${prev.name}：${changeLogParts.join('，')}`
+              : `${prev.name}：更新信息`
+
+            return {
+              materials: s.materials.map((m) => (m.id === id ? newMaterial : m)),
+              certificates: newCerts,
+              notifications: newNotifications,
+              logs: [
+                ...s.logs,
+                {
+                  id: genId(),
+                  materialId: id,
+                  action: 'update',
+                  operator: s.operator,
+                  operatedAt: now,
+                  detail,
+                },
+              ],
+            }
+          })
+
+          if (upserts.length > 0 || deleteIds.length > 0 || Object.keys(updates).length > 0) {
+            const due = get()
+              .notifications
+              .filter((n) => n.materialId === id && n.triggered && daysBetween(n.triggerDate) <= 0)
+            due.forEach(pushBrowserNotification)
+          }
+        },
+
+        renewMaterial(id, options) {
+          const now = new Date().toISOString()
+          const prev = get().materials.find((m) => m.id === id)
+          if (!prev) return
+
+          set((s) => {
+            const newMaterial = {
+              ...prev,
+              expireDate: options.newExpireDate,
+              batchNo: options.newBatchNo ?? prev.batchNo,
+              registrationNo: options.newRegistrationNo ?? prev.registrationNo,
+              authLetterNo: options.newAuthLetterNo ?? prev.authLetterNo,
+              inspectionReportNo: options.newInspectionReportNo ?? prev.inspectionReportNo,
+              status: 'replaced' as MaterialStatus,
+              updatedAt: now,
+            }
+
+            const rebuiltNotifications = buildMilestoneNotificationsForMaterial(newMaterial).map((n) => ({
+              ...n,
+              materialId: id,
+              id: genId(),
+              createdAt: now,
+            }))
+
+            const newCerts = [
+              ...s.certificates,
+              ...options.newCertificates.map((u) => ({
+                id: genId(),
+                materialId: id,
+                type: u.type,
+                imageUrl: u.imageBase64,
+                uploadedAt: now,
+              })),
+            ]
+
+            return {
+              materials: s.materials.map((m) => (m.id === id ? newMaterial : m)),
+              certificates: newCerts,
+              notifications: [
+                ...rebuiltNotifications,
+                ...s.notifications.filter((n) => n.materialId !== id),
+              ],
+              logs: [
+                ...s.logs,
+                {
+                  id: genId(),
+                  materialId: id,
+                  action: 'renew',
+                  operator: s.operator,
+                  operatedAt: now,
+                  detail: `${prev.name}：提交续证，旧证到期日${prev.expireDate}，新证到期日${options.newExpireDate}`,
+                },
+                {
+                  id: genId(),
+                  materialId: id,
+                  action: 'replace',
+                  operator: s.operator,
+                  operatedAt: now,
+                  detail: `${prev.name}：新证已换证完成，新批号${options.newBatchNo ?? prev.batchNo}`,
+                },
+                ...options.newCertificates.map((u) => ({
+                  id: genId(),
+                  materialId: id,
+                  action: 'photo_upload' as OperationAction,
+                  operator: s.operator,
+                  operatedAt: now,
+                  detail: `${prev.name}：上传${CERT_TYPE_LABEL[u.type]}（新证）`,
+                })),
+              ],
+            }
+          })
+        },
+
         addCertificate(mId, type, imageBase64) {
           const now = new Date().toISOString()
           const material = get().materials.find((m) => m.id === mId)
@@ -509,10 +680,10 @@ export const useStore = create<AppState>()(
           }))
         },
 
-        triggerDueNotifications() {
+        triggerDueNotifications(force) {
           const today = todayStr()
           const { notifications, lastTriggerCheckDate } = get()
-          if (lastTriggerCheckDate === today) return []
+          if (!force && lastTriggerCheckDate === today) return []
 
           const toTrigger: AppNotification[] = []
           const updated = notifications.map((n) => {
@@ -667,7 +838,7 @@ export const useStore = create<AppState>()(
           const { materials } = get()
           return materials
             .filter((m) => {
-              if (m.status === 'replaced' || m.status === 'scrapped') return false
+              if (m.status === 'replaced' || m.status === 'scrapped' || m.status === 'stop_purchase') return false
               const days = daysBetween(m.expireDate)
               if (!Number.isFinite(days)) return false
               return days <= 3
@@ -685,14 +856,23 @@ export const useStore = create<AppState>()(
   ),
 )
 
-export async function requestNotificationPermission() {
+export async function requestNotificationPermission(): Promise<boolean> {
   if (typeof window === 'undefined') return false
   if (!('Notification' in window)) return false
-  if (Notification.permission === 'granted') return true
+  if (Notification.permission === 'granted') {
+    useStore.getState().triggerDueNotifications(true)
+    return true
+  }
   if (Notification.permission === 'denied') return false
   try {
     const res = await Notification.requestPermission()
-    return res === 'granted'
+    if (res === 'granted') {
+      setTimeout(() => {
+        useStore.getState().triggerDueNotifications(true)
+      }, 100)
+      return true
+    }
+    return false
   } catch {
     return false
   }
