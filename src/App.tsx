@@ -1,0 +1,26 @@
+import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
+import Home from '@/pages/Home'
+import Scan from '@/pages/Scan'
+import Album from '@/pages/Album'
+import Todo from '@/pages/Todo'
+import Messages from '@/pages/Messages'
+import BottomNav from '@/components/BottomNav'
+
+export default function App() {
+  return (
+    <Router>
+      <div className="min-h-dvh bg-[#FAFBFC]">
+        <div className="max-w-md mx-auto">
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/scan" element={<Scan />} />
+            <Route path="/album" element={<Album />} />
+            <Route path="/todo" element={<Todo />} />
+            <Route path="/messages" element={<Messages />} />
+          </Routes>
+        </div>
+        <BottomNav />
+      </div>
+    </Router>
+  )
+}
