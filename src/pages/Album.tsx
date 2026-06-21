@@ -1,10 +1,12 @@
 import { useState, useRef } from 'react'
-import { Image, Plus, X, Trash2, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Image, Plus, X, Trash2, ChevronLeft, ChevronRight, Camera } from 'lucide-react'
 import { useStore } from '@/store/useStore'
 import { CERT_TYPE_LABELS } from '@/types'
 import type { Certificate, CertificateType } from '@/types'
 import { fileToBase64 } from '@/lib/utils'
 import ActionSheet from '@/components/ActionSheet'
+
+const CERT_TYPES: CertificateType[] = ['registration', 'authorization', 'inspection']
 
 export default function Album() {
   const certificates = useStore((s) => s.certificates)
@@ -23,8 +25,11 @@ export default function Album() {
   const touchStartX = useRef(0)
 
   const grouped = materials
-    .map((m) => ({ material: m, certs: certificates.filter((c) => c.materialId === m.id) }))
-    .filter((g) => g.certs.length > 0)
+    .map((m) => ({
+      material: m,
+      certs: certificates.filter((c) => c.materialId === m.id),
+    }))
+    .sort((a, b) => a.material.name.localeCompare(b.material.name))
 
   const openViewer = (certs: Certificate[], index: number) => {
     setViewerCerts(certs)
@@ -40,6 +45,11 @@ export default function Album() {
 
   const handlePlusClick = (materialId: string) => {
     setTypePickerMatId(materialId)
+  }
+
+  const handleQuickUpload = (materialId: string, type: CertificateType) => {
+    setPendingUpload({ materialId, type })
+    setTimeout(() => fileInputRef.current?.click(), 0)
   }
 
   const handleTypeSelect = (type: CertificateType) => {
@@ -86,62 +96,83 @@ export default function Album() {
     }
   }
 
-  if (certificates.length === 0) {
-    return (
-      <div className="mx-auto max-w-md pb-20">
-        <div className="flex flex-col items-center justify-center py-20 text-gray-400">
-          <Image className="mb-3 h-12 w-12" />
-          <p className="text-sm">暂无证照</p>
-        </div>
-      </div>
-    )
-  }
-
   const currentCert = viewerCerts[viewerIndex]
 
-  const certTypes: CertificateType[] = ['registration', 'authorization', 'inspection']
+  const findCertByType = (certs: Certificate[], type: CertificateType) =>
+    certs.find((c) => c.type === type)
 
   return (
     <div className="mx-auto max-w-md pb-20">
-      {grouped.map(({ material, certs }) => (
-        <div key={material.id} className="mb-6">
-          <div className="flex items-center justify-between px-4 py-2">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold text-gray-800">{material.name}</h3>
-              <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#4F46E5] px-1.5 text-[10px] font-bold text-white">
-                {certs.length}
-              </span>
-            </div>
-            <button
-              onClick={() => handlePlusClick(material.id)}
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-gray-100 text-gray-500 transition-colors active:bg-gray-200"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 px-4">
-            {certs.map((cert, idx) => (
-              <button
-                key={cert.id}
-                onClick={() => openViewer(certs, idx)}
-                className="relative aspect-[3/4] overflow-hidden rounded-lg"
-              >
-                <img
-                  src={cert.imageUrl}
-                  alt={CERT_TYPE_LABELS[cert.type]}
-                  className="h-full w-full object-cover"
-                />
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent px-1.5 pb-1 pt-5">
-                  <span className="text-[10px] font-medium text-white">
-                    {CERT_TYPE_LABELS[cert.type]}
-                  </span>
-                </div>
-              </button>
-            ))}
-          </div>
+      {grouped.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-20 text-gray-400">
+          <Image className="mb-3 h-12 w-12" />
+          <p className="text-sm">暂无材料，请先通过扫码录入建档</p>
         </div>
-      ))}
+      ) : (
+        grouped.map(({ material, certs }) => (
+          <div key={material.id} className="mb-6">
+            <div className="flex items-center justify-between px-4 py-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-gray-800">{material.name}</h3>
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#4F46E5] px-1.5 text-[10px] font-bold text-white">
+                  {certs.length}/3
+                </span>
+              </div>
+              <button
+                onClick={() => handlePlusClick(material.id)}
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-gray-100 text-gray-500 transition-colors active:bg-gray-200"
+                aria-label="补充证照"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 px-4">
+              {CERT_TYPES.map((type) => {
+                const cert = findCertByType(certs, type)
+                if (cert) {
+                  return (
+                    <button
+                      key={type}
+                      onClick={() =>
+                        openViewer(
+                          certs,
+                          certs.findIndex((c) => c.id === cert.id),
+                        )
+                      }
+                      className="relative aspect-[3/4] overflow-hidden rounded-lg"
+                    >
+                      <img
+                        src={cert.imageUrl}
+                        alt={CERT_TYPE_LABELS[type]}
+                        className="h-full w-full object-cover"
+                      />
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent px-1.5 pb-1 pt-5">
+                        <span className="text-[10px] font-medium text-white">
+                          {CERT_TYPE_LABELS[type]}
+                        </span>
+                      </div>
+                    </button>
+                  )
+                }
+                return (
+                  <button
+                    key={type}
+                    onClick={() => handleQuickUpload(material.id, type)}
+                    className="relative aspect-[3/4] flex flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-gray-300 bg-white transition-colors active:bg-gray-50"
+                  >
+                    <Camera className="h-5 w-5 text-gray-400" />
+                    <span className="text-[10px] text-gray-500">
+                      {CERT_TYPE_LABELS[type]}
+                    </span>
+                    <Plus className="absolute right-1 top-1 h-3 w-3 text-gray-400" />
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ))
+      )}
 
       <input
         ref={fileInputRef}
@@ -152,12 +183,12 @@ export default function Album() {
       />
 
       <ActionSheet
-        title="选择证照类型"
+        title="补充证照类型"
         isOpen={typePickerMatId !== null}
         onClose={() => setTypePickerMatId(null)}
       >
         <div className="space-y-1">
-          {certTypes.map((type) => (
+          {CERT_TYPES.map((type) => (
             <button
               key={type}
               onClick={() => handleTypeSelect(type)}

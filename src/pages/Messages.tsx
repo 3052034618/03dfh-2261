@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react'
-import { Bell, Download, CheckCheck, FileText, Clock, Circle } from 'lucide-react'
+import { Bell, Download, CheckCheck, FileText, Clock, Circle, Calendar } from 'lucide-react'
 import { useStore } from '@/store/useStore'
-import { ACTION_LABELS } from '@/types'
+import { ACTION_LABELS, MILESTONE_LABELS } from '@/types'
 import type { AppNotification, OperationLog } from '@/types'
 import { cn } from '@/lib/utils'
 
@@ -50,6 +50,15 @@ export default function Messages() {
     () => new Map(materials.map((m) => [m.id, m.name])),
     [materials],
   )
+
+  const sortedNotifications = useMemo(() => {
+    return [...notifications].sort((a, b) => {
+      if (a.triggerDate === b.triggerDate) {
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      }
+      return a.triggerDate < b.triggerDate ? -1 : 1
+    })
+  }, [notifications])
 
   const groupedLogs = useMemo(() => groupLogsByDate(logs), [logs])
 
@@ -109,10 +118,11 @@ export default function Messages() {
 
       {tab === 'notifications' && (
         <div className="divide-y divide-gray-100">
-          {notifications.map((n) => (
+          {sortedNotifications.map((n) => (
             <NotificationItem
               key={n.id}
               notification={n}
+              materialName={materialMap.get(n.materialId)}
               onRead={markNotificationRead}
             />
           ))}
@@ -188,12 +198,15 @@ export default function Messages() {
 
 function NotificationItem({
   notification,
+  materialName,
   onRead,
 }: {
   notification: AppNotification
+  materialName?: string
   onRead: (id: string) => void
 }) {
-  const { id, title, content, read, createdAt } = notification
+  const { id, title, content, read, createdAt, triggerDate, triggered, milestone } = notification
+  const milestoneLabel = MILESTONE_LABELS[milestone] ?? '提醒'
 
   return (
     <button
@@ -203,21 +216,36 @@ function NotificationItem({
       <Bell
         className={cn(
           'mt-0.5 h-5 w-5 shrink-0',
-          read ? 'text-gray-300' : 'text-orange-400',
+          read ? 'text-gray-300' : triggered ? 'text-orange-400' : 'text-gray-400',
         )}
       />
       <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className={cn('text-sm font-medium', read ? 'text-gray-500' : 'text-gray-900')}>
             {title}
           </span>
-          <span className="shrink-0 text-[11px] text-gray-400">
-            {relativeTime(createdAt)}
+          <span
+            className={cn(
+              'inline-flex items-center rounded px-1.5 py-0.5 text-[10px]',
+              triggered
+                ? 'bg-orange-50 text-orange-600'
+                : 'bg-gray-100 text-gray-500',
+            )}
+          >
+            {milestoneLabel}
           </span>
         </div>
         <p className={cn('mt-0.5 text-xs leading-relaxed', read ? 'text-gray-400' : 'text-gray-600')}>
           {content}
         </p>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-gray-400">
+          <span className="inline-flex items-center gap-1">
+            <Calendar className="h-3 w-3" />
+            触发日期：{triggerDate} {triggered ? '(已触发)' : '(待触发)'}
+          </span>
+          {materialName && <span>材料：{materialName}</span>}
+          <span>{relativeTime(createdAt)}</span>
+        </div>
       </div>
       {!read && (
         <Circle className="mt-1 h-2 w-2 shrink-0 fill-blue-500 text-blue-500" />

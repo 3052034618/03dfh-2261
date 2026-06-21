@@ -11,10 +11,23 @@ import type {
   OperationAction,
   UrgencyLevel,
   CertificateType,
+  NotificationMilestone,
 } from '@/types'
+import { MILESTONE_LABELS } from '@/types'
 
 function genId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
+}
+
+function dateOffsetStr(baseDateStr: string, offsetDays: number): string {
+  const d = new Date(baseDateStr)
+  d.setHours(0, 0, 0, 0)
+  d.setDate(d.getDate() + offsetDays)
+  return d.toISOString().split('T')[0]
+}
+
+function todayStr(): string {
+  return new Date().toISOString().split('T')[0]
 }
 
 const CERT_TYPE_LABEL: Record<CertificateType, string> = {
@@ -42,37 +55,65 @@ export function isStockWarning(material: Material): boolean {
   )
 }
 
-function generateNotificationsForMaterial(
-  material: Material
+const MILESTONES: Array<{ milestone: NotificationMilestone; offset: number }> = [
+  { milestone: 'day_14', offset: -14 },
+  { milestone: 'day_3', offset: -3 },
+  { milestone: 'day_0', offset: 0 },
+]
+
+function buildMilestoneNotificationsForMaterial(
+  material: Omit<Material, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
 ): Array<Omit<AppNotification, 'id' | 'createdAt'>> {
   const days = daysBetween(material.expireDate)
-  if (!Number.isFinite(days) || days < 0) return []
-  const out: Array<Omit<AppNotification, 'id' | 'createdAt'>> = []
+  if (!Number.isFinite(days)) return []
 
-  if (days <= 0) {
-    out.push({
-      title: '⚠️ 证照今日到期',
-      content: `${material.name} 的注册证今日到期 (${material.expireDate})，请立即处理`,
-      materialId: material.id,
+  const result: Array<Omit<AppNotification, 'id' | 'createdAt'>> = []
+  const today = todayStr()
+
+  for (const m of MILESTONES) {
+    const triggerDate = dateOffsetStr(material.expireDate, m.offset)
+    const milestoneLabel = MILESTONE_LABELS[m.milestone]
+    const daysLeft = daysBetween(triggerDate)
+    if (!Number.isFinite(daysLeft)) continue
+
+    // Don't schedule milestones that are already in the past unless the material was just
+    // created and the milestone is today or future (we want visibility of scheduled ones
+    // even if far in the future for the user to inspect upcoming alerts).
+    const isPast = daysLeft < 0
+    if (isPast) continue
+
+    const isToday = daysLeft === 0
+    const isFuture = daysLeft > 0
+    const triggered = isToday
+
+    let title = ''
+    let content = ''
+    if (m.milestone === 'day_0') {
+      title = '⚠️ 证照今日到期'
+      content = `${material.name} 的注册证今日到期 (${material.expireDate})，请立即处理`
+    } else if (m.milestone === 'day_3') {
+      title = '证照到期提醒（剩余 3 天）'
+      content = `${material.name} 的注册证将于 ${material.expireDate} 到期，仅剩 3 天`
+    } else {
+      title = '证照到期提醒（剩余 14 天）'
+      content = `${material.name} 的注册证将于 ${material.expireDate} 到期，剩余 14 天，请准备续证`
+    }
+
+    result.push({
+      title: `${milestoneLabel} · ${title}`,
+      content,
+      materialId: material.id || '',
       read: false,
+      triggerDate,
+      triggered,
+      milestone: m.milestone,
     })
-  } else if (days <= 3) {
-    out.push({
-      title: `证照到期提醒（剩余 ${days} 天）`,
-      content: `${material.name} 的注册证将于 ${material.expireDate} 到期，仅剩 ${days} 天`,
-      materialId: material.id,
-      read: false,
-    })
+    // Avoid unused warnings when future / past flags are used later.
+    void isFuture
+    void today
   }
-  if (days > 3 && days <= 14) {
-    out.push({
-      title: `证照到期提醒（剩余 ${days} 天）`,
-      content: `${material.name} 的注册证将于 ${material.expireDate} 到期，剩余 ${days} 天，请准备续证`,
-      materialId: material.id,
-      read: false,
-    })
-  }
-  return out
+
+  return result
 }
 
 function createSeedData(): {
@@ -235,13 +276,14 @@ function createSeedData(): {
   ]
 
   const notifications: AppNotification[] = materials
-    .flatMap((m) => generateNotificationsForMaterial(m))
-    .slice(0, 6)
-    .map((n, i) => ({
-      ...n,
-      id: `n${i + 1}`,
-      createdAt: new Date(now.getTime() - i * 3600000).toISOString(),
-    }))
+    .flatMap((m) =>
+      buildMilestoneNotificationsForMaterial(m).map((n) => ({
+        ...n,
+        id: genId(),
+        createdAt: new Date().toISOString(),
+      })),
+    )
+    .slice(0, 14)
 
   return { materials, certificates: [], logs, notifications }
 }
@@ -254,7 +296,7 @@ function pushBrowserNotification(n: { title: string; content: string }) {
     new Notification(n.title, {
       body: n.content,
       icon: '/favicon.svg',
-      tag: 'med-material',
+      tag: `med-${Date.now()}`,
     })
   } catch {
     // ignore
@@ -267,21 +309,22 @@ interface AppState {
   logs: OperationLog[]
   notifications: AppNotification[]
   operator: string
+  lastTriggerCheckDate: string
 
   addMaterial: (
-    m: Omit<Material, 'id' | 'createdAt' | 'updatedAt'>
+    m: Omit<Material, 'id' | 'createdAt' | 'updatedAt'>,
   ) => string
   updateMaterial: (id: string, updates: Partial<Material>) => void
   handleMaterialAction: (
     id: string,
     action: OperationAction,
-    detail?: string
+    detail?: string,
   ) => void
 
   addCertificate: (
     mId: string,
     type: Certificate['type'],
-    imageBase64: string
+    imageBase64: string,
   ) => void
   deleteCertificate: (id: string) => void
 
@@ -290,10 +333,12 @@ interface AppState {
 
   exportMonthlyReport: () => string
 
+  triggerDueNotifications: () => AppNotification[]
+
   getUrgencyStats: () => { red: number; yellow: number; green: number }
   getFilteredMaterials: (
     category?: MaterialCategory,
-    urgency?: UrgencyLevel
+    urgency?: UrgencyLevel,
   ) => Material[]
   getTodayTodos: () => Material[]
   getStockWarnings: () => Material[]
@@ -310,18 +355,21 @@ export const useStore = create<AppState>()(
         logs: seed.logs,
         notifications: seed.notifications,
         operator: '张库管',
+        lastTriggerCheckDate: '',
 
         addMaterial(m) {
           const id = genId()
           const now = new Date().toISOString()
           const material: Material = { ...m, id, createdAt: now, updatedAt: now }
-          const newNotifications = generateNotificationsForMaterial(material).map(
+          const builtNotifs = buildMilestoneNotificationsForMaterial(material).map(
             (n) => ({
               ...n,
+              materialId: id,
               id: genId(),
-              createdAt: new Date().toISOString(),
-            })
+              createdAt: now,
+            }),
           )
+          const dueNow = builtNotifs.filter((n) => n.triggered)
           set((s) => ({
             materials: [...s.materials, material],
             logs: [
@@ -335,9 +383,9 @@ export const useStore = create<AppState>()(
                 detail: `${m.name}：创建档案`,
               },
             ],
-            notifications: [...newNotifications, ...s.notifications],
+            notifications: [...builtNotifs, ...s.notifications],
           }))
-          newNotifications.forEach(pushBrowserNotification)
+          dueNow.forEach(pushBrowserNotification)
           return id
         },
 
@@ -346,7 +394,7 @@ export const useStore = create<AppState>()(
             materials: s.materials.map((m) =>
               m.id === id
                 ? { ...m, ...updates, updatedAt: new Date().toISOString() }
-                : m
+                : m,
             ),
           }))
         },
@@ -365,12 +413,12 @@ export const useStore = create<AppState>()(
             action === 'renew'
               ? '续证中'
               : action === 'replace'
-              ? '已换证'
-              : action === 'stop'
-              ? '停止采购'
-              : action === 'scrap'
-              ? '报废'
-              : '更新'
+                ? '已换证'
+                : action === 'stop'
+                  ? '停止采购'
+                  : action === 'scrap'
+                    ? '报废'
+                    : '更新'
           const detailText = detail || `${material.name}：${actionText}`
           set((s) => ({
             materials: s.materials.map((m) =>
@@ -380,7 +428,7 @@ export const useStore = create<AppState>()(
                     status: statusMap[action] || m.status,
                     updatedAt: now,
                   }
-                : m
+                : m,
             ),
             logs: [
               ...s.logs,
@@ -403,7 +451,13 @@ export const useStore = create<AppState>()(
           set((s) => ({
             certificates: [
               ...s.certificates,
-              { id: genId(), materialId: mId, type, imageUrl: imageBase64, uploadedAt: now },
+              {
+                id: genId(),
+                materialId: mId,
+                type,
+                imageUrl: imageBase64,
+                uploadedAt: now,
+              },
             ],
             logs: [
               ...s.logs,
@@ -444,7 +498,7 @@ export const useStore = create<AppState>()(
         markNotificationRead(id) {
           set((s) => ({
             notifications: s.notifications.map((n) =>
-              n.id === id ? { ...n, read: true } : n
+              n.id === id ? { ...n, read: true } : n,
             ),
           }))
         },
@@ -455,8 +509,33 @@ export const useStore = create<AppState>()(
           }))
         },
 
+        triggerDueNotifications() {
+          const today = todayStr()
+          const { notifications, lastTriggerCheckDate } = get()
+          if (lastTriggerCheckDate === today) return []
+
+          const toTrigger: AppNotification[] = []
+          const updated = notifications.map((n) => {
+            if (n.triggered) return n
+            if (daysBetween(n.triggerDate) <= 0) {
+              const triggered = { ...n, triggered: true }
+              toTrigger.push(triggered)
+              return triggered
+            }
+            return n
+          })
+
+          set({
+            notifications: updated,
+            lastTriggerCheckDate: today,
+          })
+
+          toTrigger.forEach(pushBrowserNotification)
+          return toTrigger
+        },
+
         exportMonthlyReport() {
-          const { materials, logs } = get()
+          const { materials, logs, notifications } = get()
           const header =
             '材料名称,条码,分类,注册证号,授权书号,检测报告号,到期日,剩余天数,状态,库存,科室,批号\n'
           const rows = materials
@@ -467,18 +546,18 @@ export const useStore = create<AppState>()(
                 m.status === 'pending'
                   ? '待处理'
                   : m.status === 'renewing'
-                  ? '续证中'
-                  : m.status === 'replaced'
-                  ? '已换证'
-                  : m.status === 'stop_purchase'
-                  ? '停止采购'
-                  : '报废'
+                    ? '续证中'
+                    : m.status === 'replaced'
+                      ? '已换证'
+                      : m.status === 'stop_purchase'
+                        ? '停止采购'
+                        : '报废'
               const categoryLabel =
                 m.category === 'injection'
                   ? '注射类'
                   : m.category === 'device_dressing'
-                  ? '械字号敷料'
-                  : '一次性耗材'
+                    ? '械字号敷料'
+                    : '一次性耗材'
               return [
                 m.name,
                 m.barcode,
@@ -492,6 +571,25 @@ export const useStore = create<AppState>()(
                 m.remainingStock,
                 m.department,
                 m.batchNo,
+              ]
+                .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+                .join(',')
+            })
+            .join('\n')
+          const notifHeader =
+            '\n\n提醒记录\n提醒节点,触发日期,对应材料,材料到期日,标题,是否已读,是否已触发,创建时间\n'
+          const notifRows = notifications
+            .map((n) => {
+              const m = materials.find((mm) => mm.id === n.materialId)
+              return [
+                MILESTONE_LABELS[n.milestone] || n.milestone,
+                n.triggerDate,
+                m?.name || '',
+                m?.expireDate || '',
+                n.title,
+                n.read ? '是' : '否',
+                n.triggered ? '是' : '否',
+                new Date(n.createdAt).toLocaleString('zh-CN'),
               ]
                 .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
                 .join(',')
@@ -521,7 +619,7 @@ export const useStore = create<AppState>()(
                 .join(',')
             })
             .join('\n')
-          return header + rows + logHeader + logRows
+          return header + rows + notifHeader + notifRows + logHeader + logRows
         },
 
         getUrgencyStats() {
@@ -583,8 +681,8 @@ export const useStore = create<AppState>()(
         },
       }
     },
-    { name: 'med-material-store' }
-  )
+    { name: 'med-material-store-v2' },
+  ),
 )
 
 export async function requestNotificationPermission() {

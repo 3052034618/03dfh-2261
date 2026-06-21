@@ -42,6 +42,14 @@ export interface OperationLog {
   detail: string
 }
 
+export type NotificationMilestone = 'day_14' | 'day_3' | 'day_0'
+
+export const MILESTONE_LABELS: Record<NotificationMilestone, string> = {
+  day_14: '到期前14天',
+  day_3: '到期前3天',
+  day_0: '到期当天',
+}
+
 export interface AppNotification {
   id: string
   title: string
@@ -49,6 +57,9 @@ export interface AppNotification {
   materialId: string
   read: boolean
   createdAt: string
+  triggerDate: string
+  triggered: boolean
+  milestone: NotificationMilestone
 }
 
 export const CATEGORY_LABELS: Record<MaterialCategory, string> = {
