@@ -3,6 +3,7 @@ import { Image, Plus, X, Trash2, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useStore } from '@/store/useStore'
 import { CERT_TYPE_LABELS } from '@/types'
 import type { Certificate, CertificateType } from '@/types'
+import { fileToBase64 } from '@/lib/utils'
 import ActionSheet from '@/components/ActionSheet'
 
 export default function Album() {
@@ -48,11 +49,15 @@ export default function Album() {
     setTimeout(() => fileInputRef.current?.click(), 0)
   }
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file || !pendingUpload) return
-    const imageUrl = URL.createObjectURL(file)
-    addCertificate(pendingUpload.materialId, pendingUpload.type, imageUrl)
+    try {
+      const base64 = await fileToBase64(file)
+      addCertificate(pendingUpload.materialId, pendingUpload.type, base64)
+    } catch {
+      // ignore
+    }
     setPendingUpload(null)
     e.target.value = ''
   }

@@ -13,15 +13,7 @@ import { useStore } from '@/store/useStore'
 import ActionSheet from '@/components/ActionSheet'
 import { ACTION_LABELS } from '@/types'
 import type { Material, OperationLog, OperationAction } from '@/types'
-import { cn } from '@/lib/utils'
-
-function daysUntil(dateStr: string): number {
-  const now = new Date()
-  now.setHours(0, 0, 0, 0)
-  const target = new Date(dateStr)
-  target.setHours(0, 0, 0, 0)
-  return Math.ceil((target.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
-}
+import { daysBetween, cn, formatDaysLabel } from '@/lib/utils'
 
 interface ActionOption {
   label: string
@@ -94,8 +86,9 @@ function TodoCard({
 }) {
   const [expanded, setExpanded] = useState(false)
   const logs = useStore((s) => s.logs.filter((l) => l.materialId === material.id))
-  const days = daysUntil(material.expireDate)
-  const isToday = days <= 0
+  const days = daysBetween(material.expireDate)
+  const isToday = Number.isFinite(days) && days <= 0
+  const daysLabel = Number.isFinite(days) ? formatDaysLabel(days) : '无效'
 
   return (
     <div
@@ -129,7 +122,7 @@ function TodoCard({
               {material.expireDate}
             </span>
             <span className={cn(isToday && 'font-semibold text-red-500')}>
-              （{isToday ? '今天到期' : `剩余${days}天`}）
+              （{daysLabel}）
             </span>
           </span>
         </div>

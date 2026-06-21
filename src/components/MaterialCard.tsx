@@ -2,6 +2,7 @@ import { AlertTriangle } from 'lucide-react'
 import type { Material, UrgencyLevel } from '@/types'
 import { CERT_TYPE_LABELS } from '@/types'
 import { getUrgencyLevel, isStockWarning } from '@/store/useStore'
+import { daysBetween, formatDaysLabel } from '@/lib/utils'
 import { cn } from '@/lib/utils'
 import StatusBadge from '@/components/StatusBadge'
 
@@ -12,11 +13,9 @@ const URGENCY_COLORS: Record<UrgencyLevel, string> = {
 }
 
 function getDaysRemaining(expireDate: string): number {
-  const now = new Date()
-  now.setHours(0, 0, 0, 0)
-  const exp = new Date(expireDate)
-  exp.setHours(0, 0, 0, 0)
-  return Math.ceil((exp.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
+  const d = daysBetween(expireDate)
+  if (!Number.isFinite(d)) return 9999
+  return d
 }
 
 interface MaterialCardProps {

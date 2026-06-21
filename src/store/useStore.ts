@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { daysBetween } from '@/lib/utils'
 import type {
   Material,
   Certificate,
@@ -9,33 +10,77 @@ import type {
   MaterialStatus,
   OperationAction,
   UrgencyLevel,
+  CertificateType,
 } from '@/types'
 
 function genId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 }
 
-function daysUntil(dateStr: string): number {
-  const now = new Date()
-  now.setHours(0, 0, 0, 0)
-  const target = new Date(dateStr)
-  target.setHours(0, 0, 0, 0)
-  return Math.ceil((target.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
+const CERT_TYPE_LABEL: Record<CertificateType, string> = {
+  registration: '注册证',
+  authorization: '授权书',
+  inspection: '检测报告',
 }
 
 export function getUrgencyLevel(expireDate: string): UrgencyLevel {
-  const days = daysUntil(expireDate)
+  const days = daysBetween(expireDate)
+  if (!Number.isFinite(days)) return 'green'
   if (days <= 3) return 'red'
   if (days <= 14) return 'yellow'
   return 'green'
 }
 
 export function isStockWarning(material: Material): boolean {
-  const days = daysUntil(material.expireDate)
-  return days <= 14 && material.remainingStock >= 10 && material.status === 'pending'
+  const days = daysBetween(material.expireDate)
+  return (
+    Number.isFinite(days) &&
+    days <= 14 &&
+    days >= 0 &&
+    material.remainingStock >= 10 &&
+    material.status === 'pending'
+  )
 }
 
-function createSeedData(): { materials: Material[]; certificates: Certificate[]; logs: OperationLog[]; notifications: AppNotification[] } {
+function generateNotificationsForMaterial(
+  material: Material
+): Array<Omit<AppNotification, 'id' | 'createdAt'>> {
+  const days = daysBetween(material.expireDate)
+  if (!Number.isFinite(days) || days < 0) return []
+  const out: Array<Omit<AppNotification, 'id' | 'createdAt'>> = []
+
+  if (days <= 0) {
+    out.push({
+      title: '⚠️ 证照今日到期',
+      content: `${material.name} 的注册证今日到期 (${material.expireDate})，请立即处理`,
+      materialId: material.id,
+      read: false,
+    })
+  } else if (days <= 3) {
+    out.push({
+      title: `证照到期提醒（剩余 ${days} 天）`,
+      content: `${material.name} 的注册证将于 ${material.expireDate} 到期，仅剩 ${days} 天`,
+      materialId: material.id,
+      read: false,
+    })
+  }
+  if (days > 3 && days <= 14) {
+    out.push({
+      title: `证照到期提醒（剩余 ${days} 天）`,
+      content: `${material.name} 的注册证将于 ${material.expireDate} 到期，剩余 ${days} 天，请准备续证`,
+      materialId: material.id,
+      read: false,
+    })
+  }
+  return out
+}
+
+function createSeedData(): {
+  materials: Material[]
+  certificates: Certificate[]
+  logs: OperationLog[]
+  notifications: AppNotification[]
+} {
   const now = new Date()
   const fmt = (d: Date) => d.toISOString().split('T')[0]
 
@@ -177,22 +222,43 @@ function createSeedData(): { materials: Material[]; certificates: Certificate[];
       action: 'renew',
       operator: '张库管',
       operatedAt: new Date(now.getTime() - 2 * 86400000).toISOString(),
-      detail: '提交续证申请',
+      detail: '医用水胶体敷料：提交续证申请',
     },
+    ...materials.slice(0, 4).map((m, i) => ({
+      id: `seed-m-${i}`,
+      materialId: m.id,
+      action: 'create' as OperationAction,
+      operator: '张库管',
+      operatedAt: new Date(now.getTime() - (30 + i) * 86400000).toISOString(),
+      detail: `${m.name}：创建档案`,
+    })),
   ]
 
   const notifications: AppNotification[] = materials
-    .filter((m) => daysUntil(m.expireDate) <= 14)
-    .map((m, i) => ({
+    .flatMap((m) => generateNotificationsForMaterial(m))
+    .slice(0, 6)
+    .map((n, i) => ({
+      ...n,
       id: `n${i + 1}`,
-      title: '证照到期提醒',
-      content: `${m.name}的注册证将于${m.expireDate}到期，剩余${daysUntil(m.expireDate)}天`,
-      materialId: m.id,
-      read: i > 1,
       createdAt: new Date(now.getTime() - i * 3600000).toISOString(),
     }))
 
   return { materials, certificates: [], logs, notifications }
+}
+
+function pushBrowserNotification(n: { title: string; content: string }) {
+  if (typeof window === 'undefined') return
+  if (!('Notification' in window)) return
+  if (Notification.permission !== 'granted') return
+  try {
+    new Notification(n.title, {
+      body: n.content,
+      icon: '/favicon.svg',
+      tag: 'med-material',
+    })
+  } catch {
+    // ignore
+  }
 }
 
 interface AppState {
@@ -202,22 +268,33 @@ interface AppState {
   notifications: AppNotification[]
   operator: string
 
-  addMaterial: (m: Omit<Material, 'id' | 'createdAt' | 'updatedAt'>) => string
+  addMaterial: (
+    m: Omit<Material, 'id' | 'createdAt' | 'updatedAt'>
+  ) => string
   updateMaterial: (id: string, updates: Partial<Material>) => void
-  handleMaterialAction: (id: string, action: OperationAction, detail: string) => void
+  handleMaterialAction: (
+    id: string,
+    action: OperationAction,
+    detail?: string
+  ) => void
 
-  addCertificate: (mId: string, type: Certificate['type'], imageUrl: string) => void
+  addCertificate: (
+    mId: string,
+    type: Certificate['type'],
+    imageBase64: string
+  ) => void
   deleteCertificate: (id: string) => void
 
   markNotificationRead: (id: string) => void
   markAllNotificationsRead: () => void
 
-  addNotification: (n: Omit<AppNotification, 'id' | 'createdAt'>) => void
-
   exportMonthlyReport: () => string
 
   getUrgencyStats: () => { red: number; yellow: number; green: number }
-  getFilteredMaterials: (category?: MaterialCategory, urgency?: UrgencyLevel) => Material[]
+  getFilteredMaterials: (
+    category?: MaterialCategory,
+    urgency?: UrgencyLevel
+  ) => Material[]
   getTodayTodos: () => Material[]
   getStockWarnings: () => Material[]
 }
@@ -238,6 +315,13 @@ export const useStore = create<AppState>()(
           const id = genId()
           const now = new Date().toISOString()
           const material: Material = { ...m, id, createdAt: now, updatedAt: now }
+          const newNotifications = generateNotificationsForMaterial(material).map(
+            (n) => ({
+              ...n,
+              id: genId(),
+              createdAt: new Date().toISOString(),
+            })
+          )
           set((s) => ({
             materials: [...s.materials, material],
             logs: [
@@ -248,17 +332,21 @@ export const useStore = create<AppState>()(
                 action: 'create',
                 operator: s.operator,
                 operatedAt: now,
-                detail: `创建${m.name}档案`,
+                detail: `${m.name}：创建档案`,
               },
             ],
+            notifications: [...newNotifications, ...s.notifications],
           }))
+          newNotifications.forEach(pushBrowserNotification)
           return id
         },
 
         updateMaterial(id, updates) {
           set((s) => ({
             materials: s.materials.map((m) =>
-              m.id === id ? { ...m, ...updates, updatedAt: new Date().toISOString() } : m
+              m.id === id
+                ? { ...m, ...updates, updatedAt: new Date().toISOString() }
+                : m
             ),
           }))
         },
@@ -271,10 +359,27 @@ export const useStore = create<AppState>()(
             scrap: 'scrapped',
           }
           const now = new Date().toISOString()
+          const material = get().materials.find((m) => m.id === id)
+          if (!material) return
+          const actionText =
+            action === 'renew'
+              ? '续证中'
+              : action === 'replace'
+              ? '已换证'
+              : action === 'stop'
+              ? '停止采购'
+              : action === 'scrap'
+              ? '报废'
+              : '更新'
+          const detailText = detail || `${material.name}：${actionText}`
           set((s) => ({
             materials: s.materials.map((m) =>
               m.id === id
-                ? { ...m, status: statusMap[action] || m.status, updatedAt: now }
+                ? {
+                    ...m,
+                    status: statusMap[action] || m.status,
+                    updatedAt: now,
+                  }
                 : m
             ),
             logs: [
@@ -285,18 +390,20 @@ export const useStore = create<AppState>()(
                 action,
                 operator: s.operator,
                 operatedAt: now,
-                detail,
+                detail: detailText,
               },
             ],
           }))
         },
 
-        addCertificate(mId, type, imageUrl) {
+        addCertificate(mId, type, imageBase64) {
           const now = new Date().toISOString()
+          const material = get().materials.find((m) => m.id === mId)
+          const typeLabel = CERT_TYPE_LABEL[type]
           set((s) => ({
             certificates: [
               ...s.certificates,
-              { id: genId(), materialId: mId, type, imageUrl, uploadedAt: now },
+              { id: genId(), materialId: mId, type, imageUrl: imageBase64, uploadedAt: now },
             ],
             logs: [
               ...s.logs,
@@ -306,15 +413,31 @@ export const useStore = create<AppState>()(
                 action: 'photo_upload',
                 operator: s.operator,
                 operatedAt: now,
-                detail: `上传${type === 'registration' ? '注册证' : type === 'authorization' ? '授权书' : '检测报告'}`,
+                detail: `${material?.name || '材料'}：上传${typeLabel}`,
               },
             ],
           }))
         },
 
         deleteCertificate(id) {
+          const cert = get().certificates.find((c) => c.id === id)
+          if (!cert) return
+          const material = get().materials.find((m) => m.id === cert.materialId)
+          const typeLabel = CERT_TYPE_LABEL[cert.type]
+          const now = new Date().toISOString()
           set((s) => ({
             certificates: s.certificates.filter((c) => c.id !== id),
+            logs: [
+              ...s.logs,
+              {
+                id: genId(),
+                materialId: cert.materialId,
+                action: 'update',
+                operator: s.operator,
+                operatedAt: now,
+                detail: `${material?.name || '材料'}：删除${typeLabel}`,
+              },
+            ],
           }))
         },
 
@@ -332,33 +455,70 @@ export const useStore = create<AppState>()(
           }))
         },
 
-        addNotification(n) {
-          set((s) => ({
-            notifications: [
-              { ...n, id: genId(), createdAt: new Date().toISOString() },
-              ...s.notifications,
-            ],
-          }))
-        },
-
         exportMonthlyReport() {
           const { materials, logs } = get()
-          const now = new Date()
-          const monthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-          const header = '材料名称,注册证号,到期日,剩余天数,状态,库存,科室,批号\n'
+          const header =
+            '材料名称,条码,分类,注册证号,授权书号,检测报告号,到期日,剩余天数,状态,库存,科室,批号\n'
           const rows = materials
             .map((m) => {
-              const days = daysUntil(m.expireDate)
-              const statusLabel = m.status === 'pending' ? '待处理' : m.status === 'renewing' ? '续证中' : m.status === 'replaced' ? '已换证' : m.status === 'stop_purchase' ? '停止采购' : '报废'
-              return `${m.name},${m.registrationNo},${m.expireDate},${days},${statusLabel},${m.remainingStock},${m.department},${m.batchNo}`
+              const days = daysBetween(m.expireDate)
+              const daysText = Number.isFinite(days) ? String(days) : '无效'
+              const statusLabel =
+                m.status === 'pending'
+                  ? '待处理'
+                  : m.status === 'renewing'
+                  ? '续证中'
+                  : m.status === 'replaced'
+                  ? '已换证'
+                  : m.status === 'stop_purchase'
+                  ? '停止采购'
+                  : '报废'
+              const categoryLabel =
+                m.category === 'injection'
+                  ? '注射类'
+                  : m.category === 'device_dressing'
+                  ? '械字号敷料'
+                  : '一次性耗材'
+              return [
+                m.name,
+                m.barcode,
+                categoryLabel,
+                m.registrationNo,
+                m.authLetterNo,
+                m.inspectionReportNo,
+                m.expireDate,
+                daysText,
+                statusLabel,
+                m.remainingStock,
+                m.department,
+                m.batchNo,
+              ]
+                .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+                .join(',')
             })
             .join('\n')
-          const logHeader = '\n\n操作日志\n时间,材料,操作,操作者,详情\n'
+          const logHeader = '\n\n操作日志\n时间,材料名称,操作,操作者,详情\n'
+          const actionLabelMap: Record<OperationAction, string> = {
+            create: '创建档案',
+            update: '更新信息',
+            renew: '续证',
+            replace: '换证',
+            stop: '停止采购',
+            scrap: '报废',
+            photo_upload: '证照操作',
+          }
           const logRows = logs
             .map((l) => {
               const m = materials.find((mm) => mm.id === l.materialId)
-              const actionLabel = l.action === 'create' ? '创建' : l.action === 'update' ? '更新' : l.action === 'renew' ? '续证' : l.action === 'replace' ? '换证' : l.action === 'stop' ? '停止采购' : l.action === 'scrap' ? '报废' : '上传证照'
-              return `${new Date(l.operatedAt).toLocaleString('zh-CN')},${m?.name || ''},${actionLabel},${l.operator},${l.detail}`
+              return [
+                new Date(l.operatedAt).toLocaleString('zh-CN'),
+                m?.name || '',
+                actionLabelMap[l.action] || l.action,
+                l.operator,
+                l.detail,
+              ]
+                .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+                .join(',')
             })
             .join('\n')
           return header + rows + logHeader + logRows
@@ -366,9 +526,14 @@ export const useStore = create<AppState>()(
 
         getUrgencyStats() {
           const { materials } = get()
-          let red = 0, yellow = 0, green = 0
+          let red = 0,
+            yellow = 0,
+            green = 0
           materials.forEach((m) => {
             if (m.status !== 'pending' && m.status !== 'renewing') return
+            const days = daysBetween(m.expireDate)
+            if (!Number.isFinite(days)) return
+            if (days < 0) return
             const level = getUrgencyLevel(m.expireDate)
             if (level === 'red') red++
             else if (level === 'yellow') yellow++
@@ -387,11 +552,15 @@ export const useStore = create<AppState>()(
                 const level = getUrgencyLevel(m.expireDate)
                 if (level !== urgency) return false
               }
+              const days = daysBetween(m.expireDate)
+              if (!Number.isFinite(days)) return false
               return true
             })
             .sort((a, b) => {
-              const daysA = daysUntil(a.expireDate)
-              const daysB = daysUntil(b.expireDate)
+              const daysA = daysBetween(a.expireDate)
+              const daysB = daysBetween(b.expireDate)
+              if (!Number.isFinite(daysA)) return 1
+              if (!Number.isFinite(daysB)) return -1
               return daysA - daysB
             })
         },
@@ -401,10 +570,11 @@ export const useStore = create<AppState>()(
           return materials
             .filter((m) => {
               if (m.status === 'replaced' || m.status === 'scrapped') return false
-              const days = daysUntil(m.expireDate)
+              const days = daysBetween(m.expireDate)
+              if (!Number.isFinite(days)) return false
               return days <= 3
             })
-            .sort((a, b) => daysUntil(a.expireDate) - daysUntil(b.expireDate))
+            .sort((a, b) => daysBetween(a.expireDate) - daysBetween(b.expireDate))
         },
 
         getStockWarnings() {
@@ -416,3 +586,16 @@ export const useStore = create<AppState>()(
     { name: 'med-material-store' }
   )
 )
+
+export async function requestNotificationPermission() {
+  if (typeof window === 'undefined') return false
+  if (!('Notification' in window)) return false
+  if (Notification.permission === 'granted') return true
+  if (Notification.permission === 'denied') return false
+  try {
+    const res = await Notification.requestPermission()
+    return res === 'granted'
+  } catch {
+    return false
+  }
+}
